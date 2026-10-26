@@ -134,6 +134,31 @@ Outside production, requests from localhost may send `Authorization: Bearer <ema
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 
+## Context and server pages
+
+Every handler, action, policy and validator gets the request as `c *lux.Ctx`.
+`c.Var` is a per-request `map[string]any` shared by every copy of `c` (`AsSystem`, `AsUser`, `Tx`); lux sets `current_user` (nil for guests) and the app fills the rest.
+`app.Before(func(c *lux.Ctx) error)` runs before every request, static files included, once the user is known; an error answers the request.
+
+```go
+app.Before(func(c *lux.Ctx) error {
+	c.Var["app_name"] = "Todos"
+	return nil
+})
+
+app.Get("/about", func(c *lux.Ctx) error {
+	c.Var["title"] = "About"
+	return c.HTML(http.StatusOK, aboutTemplate) // html/template, executed with c as its data
+})
+```
+
+```html
+<title>{{.Var.title}} - {{.Var.app_name}}</title>
+{{with .Var.current_user}}{{.Name}} {{.Email}}{{else}}<a href="/authcog">Sign in</a>{{end}}
+```
+
+`c.HTML` renders into a buffer first, so a template error is a clean 500, never half a page.
+
 ## Example
 
 ```sh
@@ -165,6 +190,7 @@ Where each feature is used:
 | `Ref`, `Refs`, `Export`, `ExportFull` | list owner and members, todo creator, `debug/export` |
 | Conflicts | the UI sends `updated_at` on every toggle and rename |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
+| `c.Var`, `app.Before`, `c.HTML` | `/about` (`views/`), `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
 | Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 

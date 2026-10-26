@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -246,7 +248,7 @@ func registerActions(app *lux.App) {
 	}
 
 	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, and the current user (small export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
-		info := map[string]any{"name": "Todos", "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "user": nil}
+		info := map[string]any{"name": c.Var["app_name"], "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "user": nil}
 		if u := lux.CurrentUser[User](c); u != nil {
 			info["user"] = c.Export(u)
 		}
@@ -362,7 +364,30 @@ func registerActions(app *lux.App) {
 	})
 }
 
+//go:embed views
+var viewsFS embed.FS
+
+// page is the layout with views/<name>.html defining its "content" block.
+func page(name string) *template.Template {
+	layout := template.Must(template.ParseFS(viewsFS, "views/layout.html"))
+	return template.Must(layout.ParseFS(viewsFS, "views/"+name+".html"))
+}
+
 func registerRoutes(app *lux.App) {
+	// every request, the UI's API calls and server pages alike, gets these in c.Var;
+	// lux adds current_user itself
+	app.Before(func(c *lux.Ctx) error {
+		c.Var["app_name"] = "Todos"
+		c.Var["dev"] = cfg.Dev()
+		return nil
+	})
+
+	about := page("about")
+	app.Get("/about", func(c *lux.Ctx) error {
+		c.Var["title"] = "About"
+		return c.HTML(http.StatusOK, about)
+	})
+
 	// a shareable link to a list; guests sign in first and come back here
 	app.Get("/l/{ref}", func(c *lux.Ctx) error {
 		ref := c.Param("ref")

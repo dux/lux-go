@@ -123,14 +123,14 @@ func (c *Ctx) Login(user Model) error {
 		return err
 	}
 	http.SetCookie(c.W, &http.Cookie{Name: cfg.Auth.Cookie, Value: value, Path: "/", Expires: exp, MaxAge: int(cfg.Auth.SessionTTL.Seconds()), HttpOnly: true, Secure: Scheme(c.R) == "https", SameSite: http.SameSiteLaxMode})
-	c.userRef, c.user = ref, user
+	c.setUser(ref, user)
 	return nil
 }
 
 // Logout clears this browser's session cookie.
 func (c *Ctx) Logout() {
 	clearCookie(c.W, c.R, c.App.Config.Auth.Cookie)
-	c.userRef, c.user = "", nil
+	c.setUser("", nil)
 }
 
 // LogoutAll ends every session of the current user, on every device, by bumping its
@@ -231,7 +231,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 				}
 				return false
 			}
-			c.userRef, c.user = u.record().Ref, u
+			c.setUser(u.record().Ref, u)
 			return true
 		}
 		if who := r.URL.Query().Get("uref"); who != "" && r.Method == http.MethodGet {
@@ -265,7 +265,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 		clearCookie(c.W, r, a.Config.Auth.Cookie) // user gone or logged out everywhere
 		return true
 	}
-	c.userRef, c.user = sess.Ref, u
+	c.setUser(sess.Ref, u)
 	return true
 }
 

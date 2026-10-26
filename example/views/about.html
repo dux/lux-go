@@ -1,0 +1,18 @@
+{{define "content"}}
+<h1>{{.Var.title}}</h1>
+<p>{{.Var.app_name}} is a small demo of lux-go: shared todo lists with AuthCog sign-in, a JSON API and a Fez UI.</p>
+<p>This page is rendered on the server with <code>html/template</code>: the app fills <code>c.Var</code> in <code>app.Before</code> and the route, and <code>c.HTML</code> hands the template the whole context.</p>
+{{with .Var.current_user}}
+<dl>
+  <dt>Name</dt><dd>{{.Name}}</dd>
+  <dt>Email</dt><dd>{{.Email}}</dd>
+  <dt>Signed in with</dt><dd>{{if .Provider}}{{.Provider}}{{else}}-{{end}}</dd>
+</dl>
+{{else}}
+<p>You are not signed in. <a href="/authcog?redirect_to=/about">Sign in with AuthCog</a> to see your name and email here.</p>
+{{end}}
+{{if .Var.dev}}
+<p>Development mode: <a href="/api">API guide</a>, <a href="/debug/cache">cache stats</a>.</p>
+{{end}}
+<p><a href="/">Back to your lists</a></p>
+{{end}}

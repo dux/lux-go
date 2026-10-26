@@ -1,8 +1,10 @@
 package lux
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"html/template"
 	"net/http"
 )
 
@@ -12,11 +14,22 @@ type Ctx struct {
 	W   http.ResponseWriter
 	R   *http.Request
 
+	// Var holds per-request values for handlers, policies and templates; it is never nil and is
+	// shared by the copies AsSystem, AsUser and Tx make. lux sets "current_user" (nil for
+	// guests); app.Before hooks fill the rest.
+	Var map[string]any
+
 	ctx     context.Context // used when R is nil
 	userRef string
 	user    Model // loaded lazily from userRef when nil
 	system  bool
 	tx      *txState // set inside lux.Tx
+}
+
+// setUser makes u the request's user, also as Var["current_user"].
+func (c *Ctx) setUser(ref string, u Model) {
+	c.userRef, c.user = ref, u
+	c.Var["current_user"] = u
 }
 
 func (c *Ctx) Context() context.Context {
@@ -49,6 +62,19 @@ func (c *Ctx) Text(status int, s string) error {
 	c.W.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	c.W.WriteHeader(status)
 	_, err := c.W.Write([]byte(s))
+	return err
+}
+
+// HTML renders t with c as its data, so the template reads {{.Var.title}} or
+// {{.Var.current_user.Email}}. A template error answers 500 before anything is written.
+func (c *Ctx) HTML(status int, t *template.Template) error {
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, c); err != nil {
+		return err
+	}
+	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
+	c.W.WriteHeader(status)
+	_, err := c.W.Write(buf.Bytes())
 	return err
 }
 

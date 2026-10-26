@@ -183,6 +183,7 @@
     <form method="post" action="/logout"><button class="link">Log out</button></form>
     <button class="link danger" title="Ends the session on every device" onclick="fez.logoutAll()">Log out everywhere</button>
   {/if}
+  <a class="link" href="/about">About</a>
   <a class="link" href="/api">API</a>
 </header>
 

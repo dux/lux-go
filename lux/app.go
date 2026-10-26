@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -35,6 +36,7 @@ type App struct {
 	byType  map[reflect.Type]*schema
 	actions map[string]*action
 	users   *userSource
+	before  []HandlerFunc
 
 	mu      sync.Mutex
 	started bool
@@ -82,7 +84,14 @@ func (a *App) Cache() *cache.Cache { return a.cache }
 
 // NewCtx is a guest context outside any request, for seeds and jobs; wrap it in AsSystem to skip
 // policies.
-func (a *App) NewCtx(ctx context.Context) *Ctx { return &Ctx{App: a, ctx: ctx} }
+func (a *App) NewCtx(ctx context.Context) *Ctx { return &Ctx{App: a, ctx: ctx, Var: map[string]any{}} }
+
+// Before adds a hook that runs before every request, static files included, after the current
+// user is known: the place to fill c.Var. An error answers the request like a handler error.
+func (a *App) Before(h HandlerFunc) {
+	a.mustNotStart()
+	a.before = append(a.before, h)
+}
 
 // Handle registers h for a Go ServeMux pattern such as "GET /p/{slug}".
 func (a *App) Handle(pattern string, h HandlerFunc) {
@@ -154,11 +163,17 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.code(), "ms", time.Since(start).Milliseconds())
 	}()
-	c := &Ctx{App: a, W: sw, R: r}
+	c := &Ctx{App: a, W: sw, R: r, Var: map[string]any{"current_user": nil}}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, c))
 	c.R = r
 	if !a.resolveUser(c) {
 		return
+	}
+	for _, h := range a.before {
+		if err := h(c); err != nil {
+			writeError(c, err)
+			return
+		}
 	}
 	a.mux.ServeHTTP(sw, r)
 }
@@ -168,21 +183,29 @@ func (a *App) wrap(h HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, ok := r.Context().Value(ctxKey{}).(*Ctx)
 		if !ok {
-			c = &Ctx{App: a, W: w}
+			c = &Ctx{App: a, W: w, Var: map[string]any{}}
 		}
 		c.R = r
-		err := h(c)
-		if err == nil {
-			return
+		if err := h(c); err != nil {
+			writeError(c, err)
 		}
-		var e *Error
-		if errors.As(err, &e) {
-			http.Error(c.W, e.Message, e.Status)
-			return
-		}
-		slog.Error("handler", "method", r.Method, "path", r.URL.Path, "err", err)
-		http.Error(c.W, "internal error", http.StatusInternalServerError)
 	})
+}
+
+// writeError answers with err: the JSON envelope under /api/, plain text elsewhere. An *Error
+// keeps its status and message; anything else is a logged 500.
+func writeError(c *Ctx, err error) {
+	if strings.HasPrefix(c.R.URL.Path, "/api/") {
+		writeEnvelopeError(c.W, err)
+		return
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		http.Error(c.W, e.Message, e.Status)
+		return
+	}
+	slog.Error("handler", "method", c.R.Method, "path", c.R.URL.Path, "err", err)
+	http.Error(c.W, "internal error", http.StatusInternalServerError)
 }
 
 // Migrate creates missing tables, columns and indexes for every registered model.
