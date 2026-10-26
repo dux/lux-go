@@ -3,12 +3,13 @@ package lux
 import "net/http"
 
 // Error is an error the caller can see: the API writes it as {"ok":false,"error":{...}} with
-// Status, other routes as plain text. Any other error is a 500 "internal error".
+// Status, other routes as an error page or plain text. Any other error is a 500 (see App.fail).
 type Error struct {
 	Status  int               `json:"-"`
 	Code    string            `json:"code"`
 	Message string            `json:"message"`
 	Fields  map[string]string `json:"fields,omitempty"`
+	ID      string            `json:"id,omitempty"` // 500s only: names the entry in the exceptions log
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -50,5 +51,5 @@ var errorCodes = []struct {
 	{"unknown_action", 404, "no such action"},
 	{"method_not_allowed", 405, "actions take POST only"},
 	{"conflict", 409, "the object changed since it was read; reload it and try again"},
-	{"internal", 500, "the server failed; retrying may help"},
+	{"internal", 500, "the server failed; `id` names the error in the server log, and outside production `message` says what broke"},
 }

@@ -223,12 +223,11 @@ func (a *App) resolveUser(c *Ctx) bool {
 	if a.Config.Dev() && isLoopback(r.RemoteAddr) {
 		if who, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 			u, err := a.lookupUser(c.Context(), strings.TrimSpace(who))
-			if err != nil || u == nil {
-				if strings.HasPrefix(r.URL.Path, "/api/") {
-					writeEnvelopeError(c.W, Unauthorized(fmt.Sprintf("unknown user %q", who)))
-				} else {
-					http.Error(c.W, "unknown user", http.StatusUnauthorized)
-				}
+			if err == nil && u == nil {
+				err = Unauthorized(fmt.Sprintf("unknown user %q", who))
+			}
+			if err != nil {
+				a.fail(c, err)
 				return false
 			}
 			c.setUser(u.record().Ref, u)
@@ -236,12 +235,15 @@ func (a *App) resolveUser(c *Ctx) bool {
 		}
 		if who := r.URL.Query().Get("uref"); who != "" && r.Method == http.MethodGet {
 			u, err := a.lookupUser(c.Context(), who)
-			if err != nil || u == nil {
-				http.Error(c.W, "unknown user", http.StatusNotFound)
+			if err == nil && u == nil {
+				err = NotFound(fmt.Sprintf("unknown user %q", who))
+			}
+			if err != nil {
+				a.fail(c, err)
 				return false
 			}
 			if err := c.Login(u); err != nil {
-				http.Error(c.W, "internal error", http.StatusInternalServerError)
+				a.fail(c, err)
 				return false
 			}
 			target := *r.URL

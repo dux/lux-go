@@ -4,7 +4,6 @@ package lux
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"os/signal"
 	"reflect"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,6 +35,7 @@ type App struct {
 	actions map[string]*action
 	users   *userSource
 	before  []HandlerFunc
+	views   sync.Map // view name -> [2]*view{page, layout}; production only
 
 	mu      sync.Mutex
 	started bool
@@ -123,23 +122,22 @@ func (a *App) Handler() http.Handler {
 	if a.users != nil {
 		a.registerAuthActions()
 	}
-	a.mux.HandleFunc("GET /api", a.serveDocs)
-	a.mux.HandleFunc("GET /api/{$}", a.serveDocs)
-	a.mux.HandleFunc("GET /api/openapi.json", a.serveOpenAPI)
+	a.mux.Handle("GET /api", a.wrap(a.serveDocs))
+	a.mux.Handle("GET /api/{$}", a.wrap(a.serveDocs))
+	a.mux.Handle("GET /api/openapi.json", a.wrap(a.serveOpenAPI))
 	a.mux.Handle("POST /api/{model}/{action}", a.wrap(a.serveAction))
 	a.mux.Handle("/api/", a.wrap(a.serveAPINotFound))
 	a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	if a.Config.Static != "" {
 		// "GET /" would conflict with the method-less "/api/"; app routes stay more specific.
 		files := http.FileServer(http.Dir(a.Config.Static))
-		a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				w.Header().Set("Allow", "GET, HEAD")
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
+		a.mux.Handle("/", a.wrap(func(c *Ctx) error {
+			if c.R.Method != http.MethodGet && c.R.Method != http.MethodHead {
+				c.W.Header().Set("Allow", "GET, HEAD")
+				return missError(c.R, http.StatusMethodNotAllowed, "GET, HEAD")
 			}
-			files.ServeHTTP(w, r)
-		})
+			return serveMiss(c, files)
+		}))
 	}
 	a.handler = http.HandlerFunc(a.serve)
 	return a.handler
@@ -151,34 +149,38 @@ type ctxKey struct{}
 func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
+	c := &Ctx{App: a, W: sw, Var: map[string]any{"current_user": nil}}
+	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, c))
+	c.R = r
 	defer func() {
 		if p := recover(); p != nil {
 			if p == http.ErrAbortHandler {
 				panic(p)
 			}
-			slog.Error("panic", "method", r.Method, "path", r.URL.Path, "panic", p)
-			if !sw.wrote {
-				http.Error(sw, "internal error", http.StatusInternalServerError)
-			}
+			a.fail(c, &panicError{value: p, frames: panicFrames()})
 		}
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.code(), "ms", time.Since(start).Milliseconds())
 	}()
-	c := &Ctx{App: a, W: sw, R: r, Var: map[string]any{"current_user": nil}}
-	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, c))
-	c.R = r
 	if !a.resolveUser(c) {
 		return
 	}
 	for _, h := range a.before {
 		if err := h(c); err != nil {
-			writeError(c, err)
+			a.fail(c, err)
 			return
 		}
+	}
+	if _, pattern := a.mux.Handler(r); pattern == "" {
+		// no route matches: the mux answers a bare 404 or 405, which lux renders instead
+		if err := serveMiss(c, a.mux); err != nil {
+			a.fail(c, err)
+		}
+		return
 	}
 	a.mux.ServeHTTP(sw, r)
 }
 
-// wrap adapts a HandlerFunc: *Error becomes its status and message, any other error a 500.
+// wrap adapts a HandlerFunc: a returned error goes to App.fail.
 func (a *App) wrap(h HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, ok := r.Context().Value(ctxKey{}).(*Ctx)
@@ -187,25 +189,49 @@ func (a *App) wrap(h HandlerFunc) http.Handler {
 		}
 		c.R = r
 		if err := h(c); err != nil {
-			writeError(c, err)
+			a.fail(c, err)
 		}
 	})
 }
 
-// writeError answers with err: the JSON envelope under /api/, plain text elsewhere. An *Error
-// keeps its status and message; anything else is a logged 500.
-func writeError(c *Ctx, err error) {
-	if strings.HasPrefix(c.R.URL.Path, "/api/") {
-		writeEnvelopeError(c.W, err)
+// serveMiss runs h, turning its 404 or 405 into an *Error for App.fail; any other answer goes
+// through as is.
+func serveMiss(c *Ctx, h http.Handler) error {
+	mw := &missWriter{ResponseWriter: c.W}
+	h.ServeHTTP(mw, c.R)
+	if mw.missed == 0 {
+		return nil
+	}
+	return missError(c.R, mw.missed, c.W.Header().Get("Allow"))
+}
+
+func missError(r *http.Request, status int, allow string) *Error {
+	if status == http.StatusMethodNotAllowed {
+		return &Error{Status: status, Code: "method_not_allowed", Message: fmt.Sprintf("%s is not allowed on %s; use %s", r.Method, r.URL.Path, allow)}
+	}
+	return NotFound("no page at " + r.URL.Path)
+}
+
+// missWriter passes a response through unless its status is 404 or 405; then it drops the body
+// and records the status.
+type missWriter struct {
+	http.ResponseWriter
+	missed int
+}
+
+func (w *missWriter) WriteHeader(code int) {
+	if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+		w.missed = code
 		return
 	}
-	var e *Error
-	if errors.As(err, &e) {
-		http.Error(c.W, e.Message, e.Status)
-		return
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *missWriter) Write(b []byte) (int, error) {
+	if w.missed != 0 {
+		return len(b), nil
 	}
-	slog.Error("handler", "method", c.R.Method, "path", c.R.URL.Path, "err", err)
-	http.Error(c.W, "internal error", http.StatusInternalServerError)
+	return w.ResponseWriter.Write(b)
 }
 
 // Migrate creates missing tables, columns and indexes for every registered model.

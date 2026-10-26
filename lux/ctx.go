@@ -65,17 +65,40 @@ func (c *Ctx) Text(status int, s string) error {
 	return err
 }
 
-// HTML renders t with c as its data, so the template reads {{.Var.title}} or
-// {{.Var.current_user.Email}}. A template error answers 500 before anything is written.
-func (c *Ctx) HTML(status int, t *template.Template) error {
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, c); err != nil {
+// Render answers 200 with views/<name>.{html,haml,md} inside views/layouts/<first segment of
+// name>.{html,haml}. Templates get c as data, the layout also .Content. Everything renders into a
+// buffer first, so an error is a clean 500, never half a page.
+func (c *Ctx) Render(name string) error {
+	page, layout, err := c.App.loadViews(name)
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	if err := page.t.Execute(&body, c); err != nil {
+		return err
+	}
+	if page.md {
+		// safe mode drops raw HTML; template values are already escaped by html/template
+		var html bytes.Buffer
+		if err := markdown.Convert(body.Bytes(), &html); err != nil {
+			return err
+		}
+		body = html
+	}
+	var out bytes.Buffer
+	if err := layout.t.Execute(&out, layoutData{Ctx: c, Content: template.HTML(body.String())}); err != nil {
 		return err
 	}
 	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
-	c.W.WriteHeader(status)
-	_, err := c.W.Write(buf.Bytes())
+	c.W.WriteHeader(http.StatusOK)
+	_, err = c.W.Write(out.Bytes())
 	return err
+}
+
+// layoutData is what a layout executes with: c plus the rendered page as .Content.
+type layoutData struct {
+	*Ctx
+	Content template.HTML
 }
 
 // Redirect answers 302 Found.

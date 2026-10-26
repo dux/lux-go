@@ -24,6 +24,7 @@ type Config struct {
 	Listen string `yaml:"listen"` // env PORT overrides to ":"+PORT
 	Secret string `yaml:"secret"` // >= 32 bytes; env SECRET overrides
 	Static string `yaml:"static"` // dir served at GET /; "" = off
+	Views  string `yaml:"views"`  // dir for c.Render, relative to the working dir
 	DB     struct {
 		URL              string        `yaml:"url"` // env DB_URL overrides
 		Migrate          bool          `yaml:"migrate"`
@@ -44,11 +45,15 @@ type Config struct {
 	API struct {
 		Docs bool `yaml:"docs"` // false -> GET /api and /api/openapi.json are 404
 	} `yaml:"api"`
+	// ExceptionsLog gets one JSON line per 500 in dboss's exceptions format; "" = off
+	ExceptionsLog string `yaml:"exceptions_log"`
 }
 
 // defaultConfig is merged under the file's default section, so an explicit ~ clears a default.
 const defaultConfig = `
 listen: ":3000"
+views: views
+exceptions_log: log/app.exceptions.log
 db:
   migrate: true
   max_conns: 10

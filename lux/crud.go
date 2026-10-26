@@ -26,7 +26,10 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 	var createParams, updateParams []Param
 	for _, f := range s.writable() {
 		p := Param{Name: f.column, Type: crudParamType(f.goType), Desc: f.doc}
-		updateParams = append(updateParams, p)
+		// update: null on a pointer field sets NULL; create needs no null, absent is NULL already
+		up := p
+		up.Nullable = f.goType.Kind() == reflect.Pointer && !f.required
+		updateParams = append(updateParams, up)
 		p.Required = f.required
 		createParams = append(createParams, p)
 	}
@@ -144,13 +147,17 @@ func findChecked(c *Ctx, s *schema, fields map[string]json.RawMessage) (Model, e
 	return obj, nil
 }
 
-// assign decodes each present param into its field.
+// assign decodes each present param into its field; null sets a pointer field to nil.
 func assign(s *schema, obj Model, fields map[string]json.RawMessage) error {
 	v := reflect.ValueOf(obj).Elem()
 	for col, raw := range fields {
 		f := s.byColumn[col]
 		target := v.FieldByIndex(f.index)
 		if f.goType.Kind() == reflect.Pointer {
+			if string(raw) == "null" {
+				target.Set(reflect.Zero(f.goType))
+				continue
+			}
 			target.Set(reflect.New(f.goType.Elem()))
 			target = target.Elem()
 		}

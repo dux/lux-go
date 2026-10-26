@@ -4,10 +4,8 @@ package main
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"fmt"
-	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -103,7 +101,7 @@ type Todo struct {
 	ListRef string     `db:"list_ref" lux:"required,index" doc:"ref of the list"`
 	Title   string     `db:"title" lux:"required,max=200" doc:"what to do"`
 	Done    bool       `db:"done" doc:"checked off"`
-	DueAt   *time.Time `db:"due_at" doc:"due date as an RFC 3339 time; omit for none"`
+	DueAt   *time.Time `db:"due_at" doc:"due date as an RFC 3339 time, or null for none"`
 }
 
 func (t *Todo) Export(e *lux.Export) {
@@ -364,15 +362,6 @@ func registerActions(app *lux.App) {
 	})
 }
 
-//go:embed views
-var viewsFS embed.FS
-
-// page is the layout with views/<name>.html defining its "content" block.
-func page(name string) *template.Template {
-	layout := template.Must(template.ParseFS(viewsFS, "views/layout.html"))
-	return template.Must(layout.ParseFS(viewsFS, "views/"+name+".html"))
-}
-
 func registerRoutes(app *lux.App) {
 	// every request, the UI's API calls and server pages alike, gets these in c.Var;
 	// lux adds current_user itself
@@ -382,10 +371,9 @@ func registerRoutes(app *lux.App) {
 		return nil
 	})
 
-	about := page("about")
 	app.Get("/about", func(c *lux.Ctx) error {
 		c.Var["title"] = "About"
-		return c.HTML(http.StatusOK, about)
+		return c.Render("main/about")
 	})
 
 	// a shareable link to a list; guests sign in first and come back here

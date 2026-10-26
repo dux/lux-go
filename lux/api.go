@@ -3,10 +3,8 @@ package lux
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -27,6 +25,7 @@ type Param struct {
 	Type     string // string|integer|number|boolean|string[]|object
 	Desc     string
 	Required bool
+	Nullable bool // null is a value that clears the field, not "absent"
 }
 
 type action struct {
@@ -135,20 +134,17 @@ func (a *App) serveAction(c *Ctx) error {
 	name := r.PathValue("model") + "/" + r.PathValue("action")
 	act, ok := a.actions[name]
 	if !ok {
-		writeEnvelopeError(c.W, &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: "no action " + name + "; see GET /api"})
-		return nil
+		return &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: "no action " + name + "; see GET /api"}
 	}
 	data, err := a.runAction(c, act)
 	if err != nil {
-		writeEnvelopeError(c.W, err)
-		return nil
+		return err
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(envelope{OK: true, Data: data}); err != nil {
-		writeEnvelopeError(c.W, err)
-		return nil
+		return err
 	}
 	c.W.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.W.WriteHeader(http.StatusOK)
@@ -187,7 +183,8 @@ func (a *App) runAction(c *Ctx, act *action) (any, error) {
 }
 
 // readParams decodes the body as one JSON object and checks it against the action's params:
-// unknown keys are refused, null is absent, and type and required errors come back together.
+// unknown keys are refused, null is absent unless the param is Nullable, and type and required
+// errors come back together.
 func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string]json.RawMessage, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	if err != nil {
@@ -210,7 +207,7 @@ func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string
 		if _, ok := params[key]; !ok {
 			return nil, Invalid(fmt.Sprintf("%s takes no param %q; it takes: %s", act.Name, key, paramNames(act)))
 		}
-		if string(value) == "null" {
+		if string(value) == "null" && !params[key].Nullable {
 			delete(fields, key)
 		}
 	}
@@ -220,7 +217,7 @@ func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string
 		value, present := fields[p.Name]
 		msg := ""
 		switch {
-		case present && !typeOK(p.Type, value):
+		case present && string(value) != "null" && !typeOK(p.Type, value):
 			msg = "must be " + typeNoun(p.Type)
 		case p.Required && blank(value):
 			msg = "is required"
@@ -315,26 +312,7 @@ func (a *App) serveAPINotFound(c *Ctx) error {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
 	if len(parts) == 2 && parts[0] != "" && parts[1] != "" && r.Method != http.MethodPost {
 		c.W.Header().Set("Allow", http.MethodPost)
-		writeEnvelopeError(c.W, &Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "actions take POST only; see GET /api"})
-		return nil
+		return &Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "actions take POST only; see GET /api"}
 	}
-	writeEnvelopeError(c.W, &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: fmt.Sprintf("%s %s is not an API route; see GET /api", r.Method, r.URL.Path)})
-	return nil
-}
-
-// writeEnvelopeError writes {"ok":false,"error":{...}}: an *Error with its status, anything else
-// as a logged 500.
-func writeEnvelopeError(w http.ResponseWriter, err error) {
-	var e *Error
-	if !errors.As(err, &e) {
-		slog.Error("lux: action", "err", err)
-		e = &Error{Status: http.StatusInternalServerError, Code: "internal", Message: "internal error"}
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(failure{Error: e})
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(e.Status)
-	_, _ = w.Write(buf.Bytes())
+	return &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: fmt.Sprintf("%s %s is not an API route; see GET /api", r.Method, r.URL.Path)}
 }

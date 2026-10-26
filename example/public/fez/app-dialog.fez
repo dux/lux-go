@@ -1,0 +1,94 @@
+<info>
+  <ul>
+    <li>Generic modal: <code>await Dialog.open(name, props, { title })</code> mounts the component <code>name</code> with <code>props</code> inside it, a fresh instance on every open</li>
+    <li>The content ends it: <code>Dialog.close(value)</code> resolves the promise, <code>Dialog.fail(error)</code> rejects it; Escape and a click on the backdrop resolve <code>null</code></li>
+  </ul>
+</info>
+
+<script>
+  class {
+    MOUNT = true
+    GLOBAL = 'Dialog'
+
+    init() {
+      this.state.name = null
+      this.state.props = {}
+      this.state.title = ''
+      this.state.seq = 0
+      this.state.settle = null
+    }
+
+    onMount() {
+      this.on('keydown', (event) => {
+        if (event.key === 'Escape' && this.state.name) this.close()
+      })
+    }
+
+    open(name, props = {}, { title = '' } = {}) {
+      this.close()
+      this.state.name = name
+      this.state.props = props
+      this.state.title = title
+      this.state.seq++
+      return new Promise((resolve, reject) => {
+        this.state.settle = { resolve, reject }
+      })
+    }
+
+    close(value = null) {
+      this.end()?.resolve(value)
+    }
+
+    fail(error) {
+      this.end()?.reject(error)
+    }
+
+    end() {
+      const settle = this.state.settle
+      this.state.settle = null
+      this.state.name = null
+      return settle
+    }
+  }
+</script>
+
+<style>
+  /* prefixed names: these rules also reach into the content component */
+  .dlg-overlay {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 20;
+
+    &.dlg-hidden {
+      display: none;
+    }
+  }
+
+  .dlg-box {
+    width: min(440px, 100%);
+    padding: 20px 24px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+  }
+
+  .dlg-title {
+    margin: 0 0 16px;
+    font-size: 17px;
+  }
+</style>
+
+<div class="dlg-overlay" class:dlg-hidden={!state.name} onmousedown!="fez.close()">
+  {#if state.name}
+    {#key state.seq}
+      <div class="dlg-box panel" fez:in="pop">
+        {#if state.title}
+          <h2 class="dlg-title">{state.title}</h2>
+        {/if}
+        <fez-component name={state.name} :props="state.props"></fez-component>
+      </div>
+    {/key}
+  {/if}
+</div>

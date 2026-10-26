@@ -5,50 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Todos - lux-go example</title>
-<style>
-/* theme tokens and the few primitives every component uses */
-:root {
-  --bg: #f6f7f9; --panel: #ffffff; --fg: #1f2328; --muted: #6b7280; --border: #e3e6ea;
-  --accent: #2563eb; --accent-fg: #ffffff; --hover: #f1f3f5; --danger: #dc2626; --done: #9ca3af;
-  --code: #f3f4f6; --warn: #b45309;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1117; --panel: #161b22; --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
-    --accent: #4493f8; --accent-fg: #0d1117; --hover: #1f2630; --danger: #f85149; --done: #6e7681;
-    --code: #0d1117; --warn: #d29922;
-  }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-button, input { font: inherit; color: inherit; }
-button { cursor: pointer; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code, pre { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-.row { display: flex; gap: 8px; }
-input[type=text], input[type=email], input[type=date] { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
-input[type=text], input[type=email] { flex: 1; min-width: 0; }
-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.btn { display: inline-block; padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg); font-weight: 550; white-space: nowrap; }
-.btn:hover { text-decoration: none; filter: brightness(1.05); }
-.btn.secondary { background: var(--hover); color: var(--fg); }
-.link { background: none; border: 0; padding: 4px 8px; color: var(--muted); border-radius: 6px; font-size: 14px; }
-.link:hover { color: var(--fg); background: var(--hover); text-decoration: none; }
-.link.danger:hover { color: var(--danger); }
-.dbg { padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--warn); font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-.dbg:hover { background: var(--hover); }
-</style>
+<link rel="stylesheet" href="/app.css">
 <script src="https://dux.github.io/fez/dist/fez.min.js"></script>
 <script src="/app.js"></script>
 <script fez="/fez/app-toast.fez"></script>
 <script fez="/fez/debug-drawer.fez"></script>
+<script fez="/fez/app-dialog.fez"></script>
+<script fez="/fez/todo-form.fez"></script>
 <script fez="/fez/todo-lists.fez"></script>
 <script fez="/fez/todo-list.fez"></script>
 <script fez="/fez/todo-app.fez"></script>
 </head>
 <body>
+<div id="main" class="pjax">
 <todo-app></todo-app>
+</div>
 </body>
 </html>

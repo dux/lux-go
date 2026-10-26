@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Var.title}} - {{.Var.app_name}}</title>
+<link rel="stylesheet" href="/app.css">
+<script src="https://dux.github.io/fez/dist/fez.min.js"></script>
+<script src="/app.js"></script>
+</head>
+<body>
+<div id="main" class="pjax">
+<div class="page">
+<header>
+  <a class="brand" href="/">{{.Var.app_name}}</a>
+  {{with .Var.current_user}}
+    <span class="user">{{.Name}} &middot; {{.Email}}</span>
+  {{else}}
+    <a class="direct" href="/authcog?redirect_to=/about">Sign in</a>
+  {{end}}
+</header>
+<main>
+{{.Content}}
+</main>
+</div>
+</div>
+</body>
+</html>

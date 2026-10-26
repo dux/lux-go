@@ -184,7 +184,7 @@
     <button class="link danger" title="Ends the session on every device" onclick="fez.logoutAll()">Log out everywhere</button>
   {/if}
   <a class="link" href="/about">About</a>
-  <a class="link" href="/api">API</a>
+  <a class="link direct" href="/api">API</a>
 </header>
 
 {#if !state.ready}
@@ -199,9 +199,9 @@
     <h1>Shared todo lists</h1>
     <p>A small demo app built on lux-go.</p>
     <div class="actions">
-      <a class="btn" href={signInHref}>Sign in with AuthCog</a>
+      <a class="btn direct" href={signInHref}>Sign in with AuthCog</a>
       {#if globalState.info.dev}
-        <a class="btn secondary" href="/?uref=dev@example.com">Continue as Dev User</a>
+        <a class="btn secondary direct" href="/?uref=dev@example.com">Continue as Dev User</a>
       {/if}
     </div>
     {#if globalState.info.dev}

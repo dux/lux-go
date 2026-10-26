@@ -41,6 +41,8 @@ Env `PORT`, `SECRET` and `DB_URL` override the file.
 | `secret` | required, at least 32 bytes |
 | `listen` | `:3000` |
 | `static` | off; a dir to serve at `GET /` |
+| `views` | `views`; the dir `c.Render` reads |
+| `exceptions_log` | `log/app.exceptions.log`; `~` = off |
 | `db.url` | required |
 | `db.migrate` | `true` |
 | `db.max_conns` | `10` |
@@ -104,6 +106,7 @@ Every model gets `<name>/show`, `create`, `update` and `delete`, all for logged-
 A model with a `Scope(c) (where string, args []any)` method also gets `<name>/list` (`limit`, `cursor`), restricted to the rows the condition selects.
 `lux.Register[User](app, "user", "users", lux.Only("show", "update"))` keeps only the named actions.
 The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
+In `update`, `null` on a pointer field clears it (`"due_at": null`); everywhere else `null` counts as absent.
 Custom actions take a params struct:
 
 ```go
@@ -134,6 +137,26 @@ Outside production, requests from localhost may send `Authorization: Bearer <ema
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 
+## Errors
+
+Route errors, `app.Before` errors, panics (routes and API actions alike) and unknown pages all go through one handler:
+
+| | development | production |
+| --- | --- | --- |
+| `*lux.Error` (4xx) | its status and message | same |
+| any other error or panic | 500 with the real message | 500 `internal error` |
+
+* `/api/` answers with the JSON envelope; a 500 adds `error.id`.
+* Browsers (`Accept: text/html`) get an HTML page.
+  In development a 500 page shows the message, where it broke (the source lines around the panicking app frame, or the failing template file), the stack, the request with `Cookie` and `Authorization` masked, and `c.Var`.
+  Production shows a slim page with the error id.
+* Everything else gets plain text, e.g. `internal error (error id 46ee6bca)`.
+* If the handler already started writing, the answer is left as is.
+
+Every 500 is logged with `slog` and appended to `exceptions_log` as one JSON line in the [dboss](https://github.com/dux/dboss) exceptions format (`uid`, `dump`, `message`, `user`, `ip`, `method`, `url`, `headers`, `description`, `tags`, `ts`).
+The error id is the first 8 characters of `uid`, the fingerprint dboss groups by: a panic's first app frame and panic type, or a returned error's route and message with numbers and quoted values masked.
+`url` and `Referer` have credential-like query params masked, and only a fixed set of headers is kept.
+
 ## Context and server pages
 
 Every handler, action, policy and validator gets the request as `c *lux.Ctx`.
@@ -148,16 +171,41 @@ app.Before(func(c *lux.Ctx) error {
 
 app.Get("/about", func(c *lux.Ctx) error {
 	c.Var["title"] = "About"
-	return c.HTML(http.StatusOK, aboutTemplate) // html/template, executed with c as its data
+	return c.Render("main/about") // views/main/about.haml inside views/layouts/main.html
 })
 ```
+
+`c.Render("<layout>/<path>")` answers 200 with `views/<layout>/<path>.{html,haml,md}` inside the layout `views/layouts/<layout>.{html,haml}`.
+Names have no extension; two files for one name (`about.html` and `about.md`) are an error.
+Templates are `html/template` with `c` as their data; the layout also gets the rendered page as `{{.Content}}`.
 
 ```html
 <title>{{.Var.title}} - {{.Var.app_name}}</title>
 {{with .Var.current_user}}{{.Name}} {{.Email}}{{else}}<a href="/authcog">Sign in</a>{{end}}
+<main>{{.Content}}</main>
 ```
 
-`c.HTML` renders into a buffer first, so a template error is a clean 500, never half a page.
+`.md` pages run the template first, then markdown (GFM, safe mode: raw HTML is dropped, so use `.haml` or `.html` for pages that need it).
+`.haml` is a small subset compiled to `html/template` source:
+
+```haml
+%h1= .Var.title
+%a.button#back{href: "/l/{{.Ref}}", hidden: false} Back
+%input(type="checkbox" checked)
+- with .Var.current_user
+  %p= .Email
+- else
+  %p Not signed in. <a href="/authcog">Sign in</a>
+-# a comment, nested lines too
+\- a line starting with a dash
+```
+
+Supported: `!!!`, `%tag.class#id`, `{ruby: "attrs", flag: true}` or `(html="attrs" flag)`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#` and `\`; any other line is template text.
+Filters, multiline, `&=`/`!=` and whitespace markers are not.
+Output has no whitespace between lines; a line after text (not a tag) gets one space, so two text lines stay two words.
+
+Development re-reads views on every render; production parses each one once.
+Rendering goes into a buffer first, so a template error is a clean 500, never half a page.
 
 ## Example
 
@@ -169,7 +217,11 @@ cd example && go run .
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
 
-The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` holds the theme and loads `public/app.js` (API and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `debug-drawer`, `app-toast`).
+The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` loads `public/app.css` (theme), `public/app.js` (API and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `todo-form`, `app-dialog`, `debug-drawer`, `app-toast`).
+`index.html` and the server pages' layout (`views/layouts/main.html`) both wrap their content in `<div id="main" class="pjax">` and load the same `app.css`, Fez and `app.js`, so links between them swap that container through `Fez.pjax` instead of reloading.
+A swap keeps the first page's `<head>`, which is why the heads must match; links that leave the app (`/api`, AuthCog sign-in, dev login) carry `class="direct"` to load normally.
+`app-dialog` is a generic modal: `await Dialog.open(name, props, { title })` mounts any component inside it, which ends it with `Dialog.close(value)` or `Dialog.fail(error)`; Escape and the backdrop resolve `null`.
+Clicking a todo, or its Edit button, opens `todo-form` in it for the title, due date and done state.
 Exports send times as Unix seconds; the UI converts them with `fromUnix` and sends `updated_at` back as RFC 3339, which the generated `update` compares to the second.
 Check the components with `fez compile 'example/public/fez/*.fez'`.
 
@@ -188,9 +240,10 @@ Where each feature is used:
 | `Page`, `ExportPage` | `todo/in_list` |
 | Raw SQL, `Invalidate`, `ExportList` | `list/check_all` |
 | `Ref`, `Refs`, `Export`, `ExportFull` | list owner and members, todo creator, `debug/export` |
-| Conflicts | the UI sends `updated_at` on every toggle and rename |
+| Conflicts | the UI sends `updated_at` on every toggle, todo edit and rename |
+| Nullable update | `todo-form` sends `due_at: null` to remove a due date |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
-| `c.Var`, `app.Before`, `c.HTML` | `/about` (`views/`), `app/info` reads `app_name` |
+| `c.Var`, `app.Before`, `c.Render` | `/about` (`views/main/about.haml` in `views/layouts/main.html`), `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
 | Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 

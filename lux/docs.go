@@ -9,9 +9,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
 )
 
 // catalog is every action sorted by group, then name.
@@ -39,25 +36,25 @@ func (a *App) title() string {
 }
 
 // serveDocs is the API guide: HTML for browsers, markdown for everything else and ?format=md.
-func (a *App) serveDocs(w http.ResponseWriter, r *http.Request) {
+func (a *App) serveDocs(c *Ctx) error {
 	if !a.Config.API.Docs {
-		http.NotFound(w, r)
-		return
+		return NotFound("the API guide is off (api.docs: false)")
 	}
+	r, w := c.R, c.W
 	guide := a.guide(apiBase(r))
 	if r.URL.Query().Get("format") == "md" || !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		_, _ = w.Write([]byte(guide))
-		return
+		return nil
 	}
 	var body bytes.Buffer
-	if err := goldmark.New(goldmark.WithExtensions(extension.GFM)).Convert([]byte(guide), &body); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+	if err := markdown.Convert([]byte(guide), &body); err != nil {
+		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	page := strings.Replace(docsPage, "{{title}}", html.EscapeString(a.title()), 1)
 	_, _ = w.Write([]byte(strings.Replace(page, "{{body}}", body.String(), 1)))
+	return nil
 }
 
 func (a *App) guide(base string) string {
@@ -71,14 +68,14 @@ func (a *App) guide(base string) string {
 	line("## Connect")
 	line("")
 	line("* Every action is `POST /api/<group>/<action>` with `Content-Type: application/json` and one JSON object of params as the body. No params means an empty body (no Content-Type needed) or `{}`.")
-	line("* Unknown params are refused; `null` counts as absent.")
+	line("* Unknown params are refused; `null` counts as absent, except for params typed `... or null` (nullable fields in `update`), where it clears the field.")
 	line("* Auth: the `%s` session cookie, set by signing in at `%s%s`. Actions marked `user` need it, `public` ones do not.", cfg.Auth.Cookie, base, cfg.Auth.Path)
 	if cfg.Dev() {
 		line("* Development only, from localhost: `Authorization: Bearer <email or ref>` acts as that user.")
 	}
 	line("* Requests with an `Origin` header from another host are refused.")
 	line("* Success: HTTP 200 `{\"ok\": true, \"data\": ...}`; `data` is null when the action returns nothing.")
-	line("* Failure: `{\"ok\": false, \"error\": {\"code\": \"...\", \"message\": \"...\", \"fields\": {...}}}` with the status of the code:")
+	line("* Failure: `{\"ok\": false, \"error\": {\"code\": \"...\", \"message\": \"...\", \"fields\": {...}, \"id\": \"...\"}}` with the status of the code:")
 	for _, c := range errorCodes {
 		line("  * `%s` (%d) - %s", c.code, c.status, c.desc)
 	}
@@ -122,7 +119,11 @@ func (a *App) guide(base string) string {
 			if p.Required {
 				required = "yes"
 			}
-			line("| %s | %s | %s | %s |", p.Name, p.Type, required, strings.ReplaceAll(p.Desc, "|", "\\|"))
+			kind := p.Type
+			if p.Nullable {
+				kind += " or null"
+			}
+			line("| %s | %s | %s | %s |", p.Name, kind, required, strings.ReplaceAll(p.Desc, "|", "\\|"))
 		}
 	}
 	return b.String()
@@ -130,18 +131,17 @@ func (a *App) guide(base string) string {
 
 type object = map[string]any
 
-func (a *App) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+func (a *App) serveOpenAPI(c *Ctx) error {
 	if !a.Config.API.Docs {
-		http.NotFound(w, r)
-		return
+		return NotFound("the OpenAPI document is off (api.docs: false)")
 	}
-	body, err := json.MarshalIndent(a.openAPI(apiBase(r)), "", "  ")
+	body, err := json.MarshalIndent(a.openAPI(apiBase(c.R)), "", "  ")
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return err
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(body)
+	c.W.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = c.W.Write(body)
+	return nil
 }
 
 func (a *App) openAPI(base string) object {
@@ -166,6 +166,9 @@ func (a *App) openAPI(base string) object {
 				schema["type"] = p.Type
 			}
 			properties[p.Name] = schema
+			if p.Nullable {
+				schema["type"] = []any{schema["type"], "null"}
+			}
 			if p.Required {
 				required = append(required, p.Name)
 			}
@@ -224,6 +227,7 @@ func (a *App) openAPI(base string) object {
 								"code":    object{"type": "string", "enum": codes},
 								"message": object{"type": "string"},
 								"fields":  object{"type": "object", "additionalProperties": object{"type": "string"}},
+								"id":      object{"type": "string", "description": "500s only: names the error in the server log"},
 							},
 						},
 					},

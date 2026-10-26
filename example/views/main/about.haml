@@ -1,0 +1,21 @@
+%h1= .Var.title
+%p {{.Var.app_name}} is a small demo of lux-go: shared todo lists with AuthCog sign-in, a JSON API and a Fez UI.
+%p This page is <code>views/main/about.haml</code>: the route calls <code>c.Render("main/about")</code> and lux wraps it in <code>views/layouts/main.html</code>; <code>app.Before</code> and the route fill <code>c.Var</code>.
+- with .Var.current_user
+  %dl
+    %dt Name
+    %dd= .Name
+    %dt Email
+    %dd= .Email
+    %dt Signed in with
+    %dd
+      - if .Provider
+        = .Provider
+      - else
+        \-
+- else
+  %p You are not signed in. <a class="direct" href="/authcog?redirect_to=/about">Sign in with AuthCog</a> to see your name and email here.
+- if .Var.dev
+  %p Development mode: <a class="direct" href="/api">API guide</a>, <a class="direct" href="/debug/cache">cache stats</a>.
+%p
+  %a{href: "/"} Back to your lists

@@ -193,9 +193,9 @@ func TestRoutes(t *testing.T) {
 	}{
 		{"/p/home", 200, "page home"},
 		{"/p/missing", 404, "no such page\n"},
-		{"/p/boom", 500, "internal error\n"},
+		{"/p/boom", 500, "panic: boom (error id "},
 	} {
-		if status, body := do(app, httptest.NewRequest(http.MethodGet, tc.path, nil)); status != tc.status || body != tc.body {
+		if status, body := do(app, httptest.NewRequest(http.MethodGet, tc.path, nil)); status != tc.status || !strings.HasPrefix(body, tc.body) {
 			t.Errorf("%s = %d %q", tc.path, status, body)
 		}
 	}
@@ -217,6 +217,30 @@ func TestOnlyLimitsGeneratedActions(t *testing.T) {
 		}
 	}()
 	Register[itemV2](NewWithPool(app.Config, app.DB()), "item2", "items2", Only("list"))
+}
+
+// In update, null clears a pointer field; on any other field it still means "leave it as is".
+func TestUpdateNullClearsNullableFields(t *testing.T) {
+	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item", "items") })
+	createUser(t, app, "ann@example.com", "Ann")
+	note := "keep me?"
+	item := &itemV2{Title: "a", Count: 3, Note: &note}
+	if err := system(app).Create(item); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := call(t, app, "ann@example.com", "item/update", `{"ref":"`+item.Ref+`","note":null,"title":null,"count":null}`); status != 200 {
+		t.Fatalf("update = %d %s", status, body)
+	}
+	got, err := Find[itemV2](system(app), item.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Note != nil || got.Title != "a" || got.Count != 3 {
+		t.Errorf("after update: note %v, title %q, count %d", got.Note, got.Title, got.Count)
+	}
+	if status, body := call(t, app, "ann@example.com", "item/create", `{"title":"b","note":null}`); status != 200 {
+		t.Errorf("create with null note = %d %s", status, body)
+	}
 }
 
 func TestUpdateConflicts(t *testing.T) {
@@ -282,7 +306,8 @@ func TestStaticFiles(t *testing.T) {
 	}{
 		{"GET", "/", 200, "<h1>home</h1>"},
 		{"GET", "/hello", 200, "route"},
-		{"POST", "/", 405, "method not allowed\n"},
+		{"POST", "/", 405, "POST is not allowed on /; use GET, HEAD\n"},
+		{"GET", "/nope.txt", 404, "no page at /nope.txt\n"},
 	} {
 		if status, body := do(app, httptest.NewRequest(tc.method, tc.path, nil)); status != tc.status || body != tc.body {
 			t.Errorf("%s %s = %d %q", tc.method, tc.path, status, body)

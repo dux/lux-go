@@ -1,7 +1,6 @@
 package lux
 
 import (
-	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +9,13 @@ import (
 
 func varApp(t *testing.T) (*App, *User) {
 	t.Helper()
-	page := template.Must(template.New("page").Parse(`{{.Var.org}}|{{with .Var.current_user}}{{.Name}} {{.Email}}{{else}}guest{{end}}|{{.Var.title}}`))
-	broken := template.Must(template.New("broken").Parse(`before {{.Nope}}`))
+	views := writeViews(t, map[string]string{
+		"layouts/t.html": `[{{.Content}}]`,
+		"t/page.html":    `{{.Var.org}}|{{with .Var.current_user}}{{.Name}} {{.Email}}{{else}}guest{{end}}|{{.Var.title}}`,
+		"t/broken.html":  `before {{.Nope}}`,
+	})
 	app := newApp(t, nil, func(a *App) {
+		a.Config.Views = views
 		a.Before(func(c *Ctx) error {
 			c.Var["org"] = "acme"
 			return nil
@@ -25,9 +28,9 @@ func varApp(t *testing.T) (*App, *User) {
 		})
 		a.Get("/page", func(c *Ctx) error {
 			c.Var["title"] = "<T>"
-			return c.HTML(http.StatusOK, page)
+			return c.Render("t/page")
 		})
-		a.Get("/broken", func(c *Ctx) error { return c.HTML(http.StatusOK, broken) })
+		a.Get("/broken", func(c *Ctx) error { return c.Render("t/broken") })
 		API(a, Spec{Name: "util/org", Public: true}, func(c *Ctx, _ struct{}) (any, error) {
 			return c.Var["org"], nil
 		})
@@ -54,8 +57,8 @@ func TestVarInTemplatesAndActions(t *testing.T) {
 	for _, tc := range []struct {
 		name, as, want string
 	}{
-		{"guest", "", "acme|guest|&lt;T&gt;"},
-		{"user", "ann@example.com", "acme|Ann ann@example.com|&lt;T&gt;"},
+		{"guest", "", "[acme|guest|&lt;T&gt;]"},
+		{"user", "ann@example.com", "[acme|Ann ann@example.com|&lt;T&gt;]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := get(app, "/page", tc.as)
@@ -67,7 +70,7 @@ func TestVarInTemplatesAndActions(t *testing.T) {
 	if status, body := call(t, app, "", "util/org", ""); status != 200 || body != "{\"ok\":true,\"data\":\"acme\"}\n" {
 		t.Errorf("action = %d %s", status, body)
 	}
-	if rec := get(app, "/broken", ""); rec.Code != 500 || rec.Body.String() != "internal error\n" {
+	if rec := get(app, "/broken", ""); rec.Code != 500 || !strings.Contains(rec.Body.String(), "can't evaluate field Nope") || strings.Contains(rec.Body.String(), "before") {
 		t.Errorf("broken template = %d %q, want a 500 with no partial page", rec.Code, rec.Body)
 	}
 }

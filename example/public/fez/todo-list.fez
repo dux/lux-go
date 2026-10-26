@@ -1,7 +1,7 @@
 <info>
   <ul>
-    <li>The list in <code>globalState.list_ref</code>: its todos (<code>todo/in_list</code>, a page at a time), add, toggle, delete</li>
-    <li>Toggles send the <code>updated_at</code> they read; a 409 conflict reloads the todos</li>
+    <li>The list in <code>globalState.list_ref</code>: its todos (<code>todo/in_list</code>, a page at a time), add, edit (<code>todo-form</code> in <code>Dialog</code>), toggle, delete</li>
+    <li>Toggles and edits send the <code>updated_at</code> they read; a 409 conflict reloads the todos</li>
     <li>Check all, clear done, delete, share, plain-text export and a link that signs in first</li>
   </ul>
 </info>
@@ -53,6 +53,14 @@
       const error = await act(async () => {
         const updated = await api('todo/update', { ref, updated_at: toISO(todo.updated_at), done })
         Object.assign(todo, updated)
+      })
+      if (error) await act(() => this.loadTodos())
+    }
+
+    async edit(ref) {
+      const error = await act(async () => {
+        const saved = await Dialog.open('todo-form', { todo: this.todo(ref) }, { title: 'Edit todo' })
+        if (saved) Object.assign(this.todo(ref), saved)
       })
       if (error) await act(() => this.loadTodos())
     }
@@ -199,6 +207,14 @@
 
     .text {
       flex: 1;
+      padding: 0;
+      border: 0;
+      background: none;
+      text-align: left;
+
+      &:hover {
+        color: var(--accent);
+      }
     }
 
     &.done .text {
@@ -216,11 +232,11 @@
       }
     }
 
-    .remove {
+    .on-hover {
       visibility: hidden;
     }
 
-    &:hover .remove {
+    &:hover .on-hover {
       visibility: visible;
     }
   }
@@ -279,7 +295,7 @@
       {#each state.todos as todo (todo.ref)}
         <li class:done={todo.done}>
           <input type="checkbox" checked={todo.done} onchange="fez.toggle('{todo.ref}', this.checked)" />
-          <span class="text">{todo.title}</span>
+          <button type="button" class="text" title="Edit" onclick="fez.edit('{todo.ref}')">{todo.title}</button>
           {#if todo.due_at}
             <span class="meta" class:overdue={overdue(todo)}>{dueText(todo)}</span>
           {/if}
@@ -289,7 +305,8 @@
           {#if globalState.debug}
             <button class="dbg" title="Show this todo's exports" onclick="Debug.open('todo', '{todo.ref}')">\{ \}</button>
           {/if}
-          <button class="link danger remove" onclick="fez.remove('{todo.ref}')">Delete</button>
+          <button class="link on-hover" onclick="fez.edit('{todo.ref}')">Edit</button>
+          <button class="link danger on-hover" onclick="fez.remove('{todo.ref}')">Delete</button>
         </li>
       {/each}
     </ul>
