@@ -237,8 +237,9 @@ func TestUpdateConflicts(t *testing.T) {
 		t.Error("failed update changed the object's updated_at")
 	}
 
-	stale := p.UpdatedAt.Format(time.RFC3339Nano)
-	current := first.UpdatedAt.Format(time.RFC3339Nano)
+	// clients send what they last read, often only to the second
+	stale := first.UpdatedAt.Add(-time.Second).Format(time.RFC3339)
+	current := first.UpdatedAt.Truncate(time.Second).Format(time.RFC3339)
 	status, body := call(t, app, "ann@example.com", "project/update", `{"ref":"`+p.Ref+`","updated_at":"`+stale+`","name":"Third"}`)
 	if status != 409 || errorOf(t, body)["code"] != "conflict" {
 		t.Errorf("update with stale updated_at = %d %s", status, body)

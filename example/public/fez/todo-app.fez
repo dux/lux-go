@@ -1,0 +1,210 @@
+<info>
+  <ul>
+    <li>App shell: header, the AuthCog sign-in card for guests, the lists layout for users</li>
+    <li>Loads <code>app/info</code> (public) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
+    <li>Debug toggle (development only) flips <code>globalState.debug</code>, remembered in localStorage</li>
+  </ul>
+</info>
+
+<script>
+  class {
+    init() {
+      this.state.ready = false
+    }
+
+    onMount() {
+      this.load()
+    }
+
+    async load() {
+      await act(async () => {
+        const info = await api('app/info')
+        document.title = info.name + ' - lux-go example'
+        this.globalState.info = info
+        this.globalState.debug = info.dev && Fez.localStorage.get('debug', false)
+        // the full export: renaming needs its updated_at
+        if (info.user) this.globalState.me = await api('auth/me')
+      })
+      this.state.ready = true
+    }
+
+    toggleDebug() {
+      const on = !this.globalState.debug
+      this.globalState.debug = on
+      Fez.localStorage.set('debug', on)
+    }
+
+    async rename() {
+      const me = this.globalState.me
+      const name = prompt('Your name', me.name)
+      if (name === null || name === me.name) return
+      await act(async () => {
+        this.globalState.me = await api('user/update', { ref: me.ref, updated_at: toISO(me.updated_at), name })
+        // owner names in the lists are composed from the fresh user export
+        Fez.publish('lists:changed')
+      })
+    }
+
+    async logoutAll() {
+      await act(async () => {
+        await api('auth/logout_all')
+        location.reload()
+      })
+    }
+
+    get signInHref() {
+      return this.globalState.info.sign_in + '?redirect_to=' + encodeURIComponent(location.pathname + location.hash)
+    }
+
+    get initials() {
+      const me = this.globalState.me
+      return (me.name || me.email).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
+    }
+  }
+</script>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 56px;
+    padding: 0 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+
+    .brand {
+      font-weight: 650;
+      font-size: 17px;
+      margin-right: auto;
+    }
+
+    form {
+      margin: 0;
+    }
+  }
+
+  .user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+
+    &:hover {
+      background: var(--hover);
+      color: var(--fg);
+    }
+  }
+
+  .avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: inline-grid;
+    place-items: center;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: 12px;
+    font-weight: 600;
+    flex: none;
+  }
+
+  .toggle.on {
+    color: var(--warn);
+    background: var(--hover);
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    gap: 24px;
+    align-items: start;
+    max-width: 980px;
+    margin: 24px auto;
+    padding: 0 24px;
+
+    :mobile {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .signin {
+    max-width: 400px;
+    margin: 12vh auto;
+    padding: 32px;
+    text-align: center;
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+    }
+
+    p {
+      color: var(--muted);
+      margin: 0 0 24px;
+    }
+
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .note {
+      margin: 20px 0 0;
+      font-size: 13px;
+    }
+  }
+</style>
+
+<header>
+  <span class="brand">{globalState.info ? globalState.info.name : 'Todos'}</span>
+  {#if globalState.me}
+    <button class="user" title="Rename yourself" onclick="fez.rename()">
+      {#if globalState.me.avatar}
+        <img class="avatar" src={globalState.me.avatar} alt="" />
+      {:else}
+        <span class="avatar">{initials}</span>
+      {/if}
+      <span>{globalState.me.name || globalState.me.email}</span>
+    </button>
+    {#if globalState.debug}
+      <button class="dbg" title="Show your exports" onclick="Debug.open('user', '{globalState.me.ref}')">\{ \}</button>
+    {/if}
+    {#if globalState.info.dev}
+      <button class="link toggle" class:on={globalState.debug} title="Show the exports of every object" onclick="fez.toggleDebug()">Debug</button>
+    {/if}
+    <form method="post" action="/logout"><button class="link">Log out</button></form>
+    <button class="link danger" title="Ends the session on every device" onclick="fez.logoutAll()">Log out everywhere</button>
+  {/if}
+  <a class="link" href="/api">API</a>
+</header>
+
+{#if !state.ready}
+  <div></div>
+{:else if globalState.me}
+  <div class="layout">
+    <todo-lists />
+    <todo-list />
+  </div>
+{:else if globalState.info}
+  <div class="panel signin">
+    <h1>Shared todo lists</h1>
+    <p>A small demo app built on lux-go.</p>
+    <div class="actions">
+      <a class="btn" href={signInHref}>Sign in with AuthCog</a>
+      {#if globalState.info.dev}
+        <a class="btn secondary" href="/?uref=dev@example.com">Continue as Dev User</a>
+      {/if}
+    </div>
+    {#if globalState.info.dev}
+      <p class="note">Dev login works in development from localhost only.</p>
+    {/if}
+  </div>
+{/if}

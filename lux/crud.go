@@ -22,7 +22,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 	}
 
 	refParam := Param{Name: "ref", Type: "string", Desc: "the " + s.name + "'s ref", Required: true}
-	versionParam := Param{Name: "updated_at", Type: "string", Desc: "the updated_at you last read; a newer one fails with 409 conflict"}
+	versionParam := Param{Name: "updated_at", Type: "string", Desc: "the updated_at you last read (compared to the second); an older one fails with 409 conflict"}
 	var createParams, updateParams []Param
 	for _, f := range s.writable() {
 		p := Param{Name: f.column, Type: crudParamType(f.goType), Desc: f.doc}
@@ -74,7 +74,8 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 					if json.Unmarshal(raw, &seen) != nil {
 						return nil, InvalidField("updated_at", "must be an RFC 3339 time")
 					}
-					if !seen.Equal(obj.record().UpdatedAt) {
+					// seconds: clients usually keep Unix-second timestamps
+					if !seen.Truncate(time.Second).Equal(obj.record().UpdatedAt.Truncate(time.Second)) {
 						return nil, Conflict(s.name + " was changed by someone else; reload it and try again")
 					}
 				}

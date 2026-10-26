@@ -1,12 +1,21 @@
 # lux-go - Go web framework: AuthCog, Postgres models, JSON API
 
-Package `lux` (`github.com/dux/lux-go`) gives a Go app AuthCog sign-in, Postgres models with auto-migrate, per-model policies, cached exporters and a POST-only JSON API with generated CRUD and docs.
+Package `lux` (`github.com/dux/lux-go/lux`) gives a Go app AuthCog sign-in, Postgres models with auto-migrate, per-model policies, cached exporters and a POST-only JSON API with generated CRUD and docs.
 There is no frontend layer: anything that speaks the JSON API works.
-A complete app, shared todo lists with a static UI, is in `./example` (see [Example](#example)).
+A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example](#example)).
+
+| Path | What |
+| --- | --- |
+| `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
+| `lux/cache/` | the byte-bounded LRU cache behind every export |
+| `lux/internal/testdb/` | per-test Postgres schemas |
+| `example/` | the todo app |
 
 ## Quick start
 
 ```go
+import "github.com/dux/lux-go/lux"
+
 type AppConfig struct {
 	lux.Config `yaml:",inline"`
 }
@@ -94,7 +103,7 @@ An export built from an object read before a concurrent update is returned but n
 Every model gets `<name>/show`, `create`, `update` and `delete`, all for logged-in users.
 A model with a `Scope(c) (where string, args []any)` method also gets `<name>/list` (`limit`, `cursor`), restricted to the rows the condition selects.
 `lux.Register[User](app, "user", "users", lux.Only("show", "update"))` keeps only the named actions.
-The generated `update` takes an optional `updated_at`: the version the client edited, refused with `conflict` when the object changed since.
+The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
 Custom actions take a params struct:
 
 ```go
@@ -135,6 +144,10 @@ cd example && go run .
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
 
+The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` holds the theme and loads `public/app.js` (API and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `debug-drawer`, `app-toast`).
+Exports send times as Unix seconds; the UI converts them with `fromUnix` and sends `updated_at` back as RFC 3339, which the generated `update` compares to the second.
+Check the components with `fez compile 'example/public/fez/*.fez'`.
+
 Where each feature is used:
 
 | Feature | In the example |
@@ -153,7 +166,7 @@ Where each feature is used:
 | Conflicts | the UI sends `updated_at` on every toggle and rename |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
-| Static files, docs | `public/index.html`; `/api` (off in production) |
+| Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 
 ## Development
 

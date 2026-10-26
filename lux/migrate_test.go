@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dux/lux-go/internal/testdb"
+	"github.com/dux/lux-go/lux/internal/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

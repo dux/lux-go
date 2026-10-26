@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dux/lux-go/cache"
+	"github.com/dux/lux-go/lux/cache"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

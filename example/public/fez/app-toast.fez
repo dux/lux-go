@@ -1,0 +1,57 @@
+<info>
+  <ul>
+    <li>One-line notices at the bottom of the page: <code>Toast.show('Saved')</code></li>
+  </ul>
+</info>
+
+<script>
+  class {
+    MOUNT = true
+    GLOBAL = 'Toast'
+
+    init() {
+      this.state.toasts = []
+      this.state.uid = 0
+    }
+
+    show(text) {
+      const id = ++this.state.uid
+      this.state.toasts.push({ id, text })
+      this.setTimeout(() => this.remove(id), 3500)
+    }
+
+    remove(id) {
+      this.state.toasts = this.state.toasts.filter((t) => t.id !== id)
+    }
+  }
+</script>
+
+<style>
+  .stack {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .toast {
+    max-width: 90vw;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: var(--fg);
+    color: var(--bg);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2);
+    cursor: pointer;
+  }
+</style>
+
+<div class="stack">
+  {#each state.toasts as t (t.id)}
+    <div class="toast" fez:in="fly, from=bottom, distance=16, duration=200" fez:out="fade, duration=150" onclick="fez.remove({t.id})">{t.text}</div>
+  {/each}
+</div>

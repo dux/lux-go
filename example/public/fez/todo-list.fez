@@ -1,0 +1,315 @@
+<info>
+  <ul>
+    <li>The list in <code>globalState.list_ref</code>: its todos (<code>todo/in_list</code>, a page at a time), add, toggle, delete</li>
+    <li>Toggles send the <code>updated_at</code> they read; a 409 conflict reloads the todos</li>
+    <li>Check all, clear done, delete, share, plain-text export and a link that signs in first</li>
+  </ul>
+</info>
+
+<script>
+  class {
+    init() {
+      this.state.list = null
+      this.state.todos = []
+      this.state.next = null
+    }
+
+    onMount() {
+      this.load()
+    }
+
+    onGlobalStateChange(key) {
+      if (key === 'list_ref') this.load()
+    }
+
+    async load() {
+      const ref = this.globalState.list_ref
+      history.replaceState(null, '', ref ? '#' + ref : location.pathname)
+      if (!ref) {
+        this.state.list = null
+        this.state.todos = []
+        return
+      }
+      await act(async () => {
+        this.state.list = await api('list/show', { ref })
+        await this.loadTodos()
+      })
+    }
+
+    async loadTodos(more) {
+      const params = { list_ref: this.state.list.ref }
+      if (more) params.cursor = this.state.next
+      const page = await api('todo/in_list', params)
+      this.state.todos = more ? this.state.todos.concat(page.items) : page.items
+      this.state.next = page.next
+    }
+
+    todo(ref) {
+      return this.state.todos.find((t) => t.ref === ref)
+    }
+
+    async toggle(ref, done) {
+      const todo = this.todo(ref)
+      const error = await act(async () => {
+        const updated = await api('todo/update', { ref, updated_at: toISO(todo.updated_at), done })
+        Object.assign(todo, updated)
+      })
+      if (error) await act(() => this.loadTodos())
+    }
+
+    async remove(ref) {
+      await act(async () => {
+        await api('todo/delete', { ref })
+        this.state.todos = this.state.todos.filter((t) => t.ref !== ref)
+      })
+    }
+
+    async onSubmit(data) {
+      if ('email' in data) return this.share(data.email)
+      await act(async () => {
+        const params = { list_ref: this.state.list.ref, title: data.title }
+        if (data.due) params.due_at = data.due + 'T00:00:00Z'
+        const todo = await api('todo/create', params)
+        this.state.titleInput.value = ''
+        this.state.dueInput.value = ''
+        this.state.todos.unshift(todo)
+      })
+    }
+
+    async share(email) {
+      await act(async () => {
+        this.state.list = await api('list/share', { ref: this.state.list.ref, email })
+        this.state.emailInput.value = ''
+        Toast.show('Shared')
+      })
+    }
+
+    async checkAll() {
+      await act(async () => {
+        const changed = await api('list/check_all', { ref: this.state.list.ref })
+        Toast.show(changed.length === 1 ? 'Checked 1 todo' : 'Checked ' + changed.length + ' todos')
+        await this.loadTodos()
+      })
+    }
+
+    async clearDone() {
+      await act(async () => {
+        const { deleted } = await api('list/clear_done', { ref: this.state.list.ref })
+        Toast.show(deleted === 1 ? 'Deleted 1 todo' : 'Deleted ' + deleted + ' todos')
+        await this.loadTodos()
+      })
+    }
+
+    async deleteList() {
+      if (!confirm('Delete the list "' + this.state.list.name + '" and all its todos?')) return
+      await act(async () => {
+        await api('list/delete', { ref: this.state.list.ref })
+        this.globalState.list_ref = null
+        Fez.publish('lists:changed')
+      })
+    }
+
+    async copyLink() {
+      await act(async () => {
+        await navigator.clipboard.writeText(location.origin + '/l/' + this.state.list.ref)
+        Toast.show('Link copied')
+      })
+    }
+
+    dueText(todo) {
+      return 'due ' + fromUnix(todo.due_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+    }
+
+    overdue(todo) {
+      return !todo.done && fromUnix(todo.due_at) < new Date(new Date().toDateString())
+    }
+
+    get left() {
+      const n = this.state.todos.filter((t) => !t.done).length
+      return n === 1 ? '1 item left' : n + ' items left'
+    }
+
+    get people() {
+      const list = this.state.list
+      const names = [list.owner, ...list.members].filter(Boolean).map((u) => u.name || u.email)
+      return names.length > 1 ? 'Shared by ' + names.join(', ') : 'Only you'
+    }
+
+    get owner() {
+      return this.state.list.owner?.ref === this.globalState.me.ref
+    }
+  }
+</script>
+
+<style>
+  section {
+    padding: 20px 24px;
+    min-height: 320px;
+  }
+
+  .empty {
+    color: var(--muted);
+    text-align: center;
+    padding: 48px 0;
+  }
+
+  .title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    h1 {
+      margin: 0 auto 0 0;
+      font-size: 22px;
+    }
+  }
+
+  .members {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 2px 0 16px;
+  }
+
+  input[type=date] {
+    width: 150px;
+    color: var(--muted);
+  }
+
+  ul {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--border);
+
+    input[type=checkbox] {
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      accent-color: var(--accent);
+      flex: none;
+    }
+
+    .text {
+      flex: 1;
+    }
+
+    &.done .text {
+      color: var(--done);
+      text-decoration: line-through;
+    }
+
+    .meta {
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+
+      &.overdue {
+        color: var(--danger);
+      }
+    }
+
+    .remove {
+      visibility: hidden;
+    }
+
+    &:hover .remove {
+      visibility: visible;
+    }
+  }
+
+  .more {
+    width: 100%;
+    margin-top: 8px;
+  }
+
+  .footer {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 14px;
+    color: var(--muted);
+    font-size: 13px;
+
+    .count {
+      margin-right: auto;
+    }
+  }
+
+  .share {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px dashed var(--border);
+
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+  }
+</style>
+
+<section class="panel">
+  {#if !state.list}
+    <div class="empty">Create a list to get started.</div>
+  {:else}
+    <div class="title">
+      <h1>{state.list.name}</h1>
+      {#if globalState.debug}
+        <button class="dbg" title="Show this list's exports" onclick="Debug.open('list', '{state.list.ref}')">\{ \}</button>
+      {/if}
+      <a class="link" href={'/lists/' + state.list.ref + '/text'} target="_blank">Text</a>
+      <button class="link" title="Copy a link that signs in first" onclick="fez.copyLink()">Copy link</button>
+    </div>
+    <div class="members">{people}</div>
+    <form class="row">
+      <input type="text" name="title" placeholder="What needs doing?" maxlength="200" required fez:this="titleInput" />
+      <input type="date" name="due" title="Due date (optional)" fez:this="dueInput" />
+      <button class="btn">Add</button>
+    </form>
+    <ul>
+      {#each state.todos as todo (todo.ref)}
+        <li class:done={todo.done}>
+          <input type="checkbox" checked={todo.done} onchange="fez.toggle('{todo.ref}', this.checked)" />
+          <span class="text">{todo.title}</span>
+          {#if todo.due_at}
+            <span class="meta" class:overdue={overdue(todo)}>{dueText(todo)}</span>
+          {/if}
+          {#if todo.creator && todo.creator.ref !== globalState.me.ref}
+            <span class="meta">{todo.creator.name}</span>
+          {/if}
+          {#if globalState.debug}
+            <button class="dbg" title="Show this todo's exports" onclick="Debug.open('todo', '{todo.ref}')">\{ \}</button>
+          {/if}
+          <button class="link danger remove" onclick="fez.remove('{todo.ref}')">Delete</button>
+        </li>
+      {/each}
+    </ul>
+    {#if state.next}
+      <button class="link more" onclick="fez.loadTodos(true)">Load more</button>
+    {/if}
+    <div class="footer">
+      <span class="count">{left}</span>
+      <button class="link" onclick="fez.checkAll()">Check all</button>
+      <button class="link" onclick="fez.clearDone()">Clear done</button>
+      {#if owner}
+        <button class="link danger" onclick="fez.deleteList()">Delete list</button>
+      {/if}
+    </div>
+    <form class="share">
+      <label>Share with someone who has signed in before</label>
+      <div class="row">
+        <input type="email" name="email" placeholder="email@example.com" required fez:this="emailInput" />
+        <button class="btn">Share</button>
+      </div>
+    </form>
+  {/if}
+</section>

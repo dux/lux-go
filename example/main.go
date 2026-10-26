@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	lux "github.com/dux/lux-go"
+	"github.com/dux/lux-go/lux"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,8 +43,8 @@ func (u *User) Export(e *lux.Export) {
 	e.Set("avatar", u.Avatar)
 	if e.Full {
 		e.Set("provider", u.Provider)
-		e.Set("created_at", u.CreatedAt)
-		e.Set("updated_at", u.UpdatedAt)
+		e.Set("created_at", u.CreatedAt.Unix())
+		e.Set("updated_at", u.UpdatedAt.Unix())
 	}
 }
 
@@ -71,8 +71,8 @@ func (l *List) Export(e *lux.Export) {
 	lux.Ref[User](e, "owner", l.CreatorRef)
 	lux.Refs[User](e, "members", l.MemberRefs)
 	if e.Full {
-		e.Set("created_at", l.CreatedAt)
-		e.Set("updated_at", l.UpdatedAt)
+		e.Set("created_at", l.CreatedAt.Unix())
+		e.Set("updated_at", l.UpdatedAt.Unix())
 	}
 }
 
@@ -107,13 +107,21 @@ type Todo struct {
 func (t *Todo) Export(e *lux.Export) {
 	e.Set("title", t.Title)
 	e.Set("done", t.Done)
-	e.Set("due_at", t.DueAt)
+	e.Set("due_at", unix(t.DueAt))
 	e.Set("list_ref", t.ListRef)
-	e.Set("updated_at", t.UpdatedAt)
+	e.Set("updated_at", t.UpdatedAt.Unix())
 	lux.Ref[User](e, "creator", t.CreatorRef)
 	if e.Full {
-		e.Set("created_at", t.CreatedAt)
+		e.Set("created_at", t.CreatedAt.Unix())
 	}
+}
+
+// unix is t as Unix seconds, nil when unset. Exports send times as Unix seconds; the UI converts.
+func unix(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.Unix()
 }
 
 // Can lets anyone who can read the list do anything with its todos.

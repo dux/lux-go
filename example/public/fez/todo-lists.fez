@@ -1,0 +1,124 @@
+<info>
+  <ul>
+    <li>Sidebar: the lists I own or that are shared with me (<code>list/list</code>, a page at a time) and a form for a new one</li>
+    <li>The open list is <code>globalState.list_ref</code>; <code>Fez.publish('lists:changed')</code> reloads</li>
+  </ul>
+</info>
+
+<script>
+  class {
+    init() {
+      this.state.lists = []
+      this.state.next = null
+    }
+
+    onMount() {
+      this.subscribe('lists:changed', () => this.load())
+      this.load()
+    }
+
+    async load(more) {
+      await act(async () => {
+        const page = await api('list/list', more ? { cursor: this.state.next } : null)
+        this.state.lists = more ? this.state.lists.concat(page.items) : page.items
+        this.state.next = page.next
+        if (more) return
+        // keep the open list, else the one in the URL hash, else the newest
+        const wanted = this.globalState.list_ref || location.hash.slice(1)
+        const found = this.state.lists.some((l) => l.ref === wanted)
+        this.globalState.list_ref = found ? wanted : (this.state.lists[0]?.ref || null)
+      })
+    }
+
+    open(ref) {
+      this.globalState.list_ref = ref
+    }
+
+    async onSubmit(data) {
+      await act(async () => {
+        const list = await api('list/create', { name: data.name })
+        this.state.nameInput.value = ''
+        this.globalState.list_ref = list.ref
+        await this.load()
+      })
+    }
+
+    shared(list) {
+      return list.owner && list.owner.ref !== this.globalState.me.ref
+    }
+  }
+</script>
+
+<style>
+  aside {
+    padding: 12px;
+  }
+
+  h2 {
+    margin: 4px 8px 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+
+  ul {
+    list-style: none;
+    margin: 0 0 8px;
+    padding: 0;
+  }
+
+  .item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+
+    &:hover {
+      background: var(--hover);
+    }
+
+    &.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+  }
+
+  .shared {
+    font-size: 12px;
+    opacity: 0.75;
+  }
+
+  .more {
+    width: 100%;
+    margin-bottom: 8px;
+  }
+</style>
+
+<aside class="panel">
+  <h2>Lists</h2>
+  <ul>
+    {#each state.lists as list (list.ref)}
+      <li>
+        <button class="item" class:active={list.ref === globalState.list_ref} onclick="fez.open('{list.ref}')">
+          <span>{list.name}</span>
+          {#if shared(list)}
+            <span class="shared">shared</span>
+          {/if}
+        </button>
+      </li>
+    {/each}
+  </ul>
+  {#if state.next}
+    <button class="link more" onclick="fez.load(true)">Load more</button>
+  {/if}
+  <form class="row">
+    <input type="text" name="name" placeholder="New list" maxlength="80" required fez:this="nameInput" />
+    <button class="btn">Add</button>
+  </form>
+</aside>
