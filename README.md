@@ -2,7 +2,7 @@
 
 Package `lux` (`github.com/dux/lux-go`) gives a Go app AuthCog sign-in, Postgres models with auto-migrate, per-model policies, cached exporters and a POST-only JSON API with generated CRUD and docs.
 There is no frontend layer: anything that speaks the JSON API works.
-A complete app, a small todo list with a static UI, is in `./example`.
+A complete app, shared todo lists with a static UI, is in `./example` (see [Example](#example)).
 
 ## Quick start
 
@@ -124,6 +124,36 @@ Outside production, requests from localhost may send `Authorization: Bearer <ema
 
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
+
+## Example
+
+```sh
+createdb lux_go_example
+cd example && go run .
+```
+
+Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
+In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
+
+Where each feature is used:
+
+| Feature | In the example |
+| --- | --- |
+| App config keys | `AppConfig.Todo.MaxPerList` (`todo.max_per_list`), production overrides in `config/config.yaml` |
+| Models, tags, nullable fields | `User`, `List`, `Todo`; `due_at *time.Time`, `member_refs []string` with a GIN index |
+| Policies, `Authorize` | `Can` on each model; `Todo.Can` defers to the list |
+| `Validator` | `Todo.Validate` caps todos per list |
+| `Only`, `Scope` | `user` keeps show/update; `list/list` from `List.Scope` |
+| AuthCog, `UseUsers`, `CurrentUser` | `signIn` creates or refreshes the user; `app/info`, `/l/{ref}` |
+| `LogoutAll`, `Logout` | "Log out everywhere"; `POST /logout` |
+| `Tx` | `list/clear_done`, `list/delete`, the seed |
+| `Page`, `ExportPage` | `todo/in_list` |
+| Raw SQL, `Invalidate`, `ExportList` | `list/check_all` |
+| `Ref`, `Refs`, `Export`, `ExportFull` | list owner and members, todo creator, `debug/export` |
+| Conflicts | the UI sends `updated_at` on every toggle and rename |
+| Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
+| `AsSystem`, `AsUser`, `NewCtx` | `seed` |
+| Static files, docs | `public/index.html`; `/api` (off in production) |
 
 ## Development
 

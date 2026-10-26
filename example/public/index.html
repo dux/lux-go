@@ -9,11 +9,13 @@
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --fg: #1f2328; --muted: #6b7280; --border: #e3e6ea;
   --accent: #2563eb; --accent-fg: #ffffff; --hover: #f1f3f5; --danger: #dc2626; --done: #9ca3af;
+  --code: #f3f4f6; --warn: #b45309;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0d1117; --panel: #161b22; --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
     --accent: #4493f8; --accent-fg: #0d1117; --hover: #1f2630; --danger: #f85149; --done: #6e7681;
+    --code: #0d1117; --warn: #d29922;
   }
 }
 * { box-sizing: border-box; }
@@ -22,74 +24,102 @@ button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+code, pre { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 [hidden] { display: none !important; }
 
-header { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--border); }
+header { display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--border); }
 header .brand { font-weight: 650; font-size: 17px; margin-right: auto; }
-.user { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; display: inline-grid; place-items: center; background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 600; }
-.link { background: none; border: 0; padding: 4px 6px; color: var(--muted); border-radius: 6px; }
-.link:hover { color: var(--fg); background: var(--hover); }
+header form { margin: 0; }
+.user { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+.user:hover { background: var(--hover); color: var(--fg); }
+.avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; display: inline-grid; place-items: center; background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 600; flex: none; }
+.link { background: none; border: 0; padding: 4px 8px; color: var(--muted); border-radius: 6px; font-size: 14px; }
+.link:hover { color: var(--fg); background: var(--hover); text-decoration: none; }
 .link.danger:hover { color: var(--danger); }
+.toggle[aria-pressed=true] { color: var(--warn); background: var(--hover); }
+.dbg { padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--warn); font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.dbg:hover { background: var(--hover); }
+body:not(.debug) .dbg { display: none; }
 
 .layout { display: grid; grid-template-columns: 260px 1fr; gap: 24px; max-width: 980px; margin: 24px auto; padding: 0 24px; }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 aside.panel { padding: 12px; align-self: start; }
 aside h2 { margin: 4px 8px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .lists { list-style: none; margin: 0 0 8px; padding: 0; }
-.lists button { display: flex; justify-content: space-between; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; }
+.lists button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; }
 .lists button:hover { background: var(--hover); }
 .lists button.active { background: var(--accent); color: var(--accent-fg); }
 .lists .shared { font-size: 12px; opacity: .75; }
 
 .row { display: flex; gap: 8px; }
-input[type=text], input[type=email] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+input[type=text], input[type=email], input[type=date] { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+input[type=text], input[type=email] { flex: 1; min-width: 0; }
+input[type=date] { width: 150px; color: var(--muted); }
 input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.btn { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg); font-weight: 550; white-space: nowrap; }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn { display: inline-block; padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg); font-weight: 550; white-space: nowrap; }
+.btn:hover { text-decoration: none; filter: brightness(1.05); }
+.btn.secondary { background: var(--hover); color: var(--fg); }
 .more { width: 100%; margin-top: 8px; }
 
 section.panel { padding: 20px 24px; min-height: 320px; }
-.title { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
-.title h1 { margin: 0; font-size: 22px; }
-.members { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+.title { display: flex; align-items: center; gap: 10px; }
+.title h1 { margin: 0; font-size: 22px; margin-right: auto; }
+.members { color: var(--muted); font-size: 13px; margin: 2px 0 16px; }
 .todos { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--border); }
 .todos li { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--border); }
-.todos input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+.todos input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex: none; }
 .todos .text { flex: 1; }
 .todos .done .text { color: var(--done); text-decoration: line-through; }
-.todos .by { color: var(--muted); font-size: 12px; }
-.todos .remove { opacity: 0; }
-.todos li:hover .remove { opacity: 1; }
-.footer { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--muted); font-size: 13px; }
+.todos .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.todos .overdue { color: var(--danger); }
+.todos .remove { visibility: hidden; }
+.todos li:hover .remove { visibility: visible; }
+.footer { display: flex; align-items: center; gap: 4px; margin-top: 14px; color: var(--muted); font-size: 13px; }
 .footer .count { margin-right: auto; }
 .share { margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--border); }
 .share label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 .empty { color: var(--muted); text-align: center; padding: 48px 0; }
 
-.signin { max-width: 380px; margin: 12vh auto; padding: 32px; text-align: center; }
+.signin { max-width: 400px; margin: 12vh auto; padding: 32px; text-align: center; }
 .signin h1 { margin: 0 0 8px; font-size: 24px; }
 .signin p { color: var(--muted); margin: 0 0 24px; }
-.signin .dev { margin: 20px 0 0; font-size: 13px; }
+.signin .actions { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.signin .note { margin: 20px 0 0; font-size: 13px; }
 
-.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 90vw; padding: 10px 16px; border-radius: 8px; background: var(--fg); color: var(--bg); box-shadow: 0 6px 24px rgba(0,0,0,.2); }
+.drawer { position: fixed; inset: 0 0 0 auto; width: min(560px, 100vw); display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--border); box-shadow: -12px 0 32px rgba(0,0,0,.15); z-index: 10; }
+.drawer header { flex: none; }
+.drawer header .brand { font-size: 15px; }
+.drawer .body { flex: 1; overflow: auto; padding: 8px 20px 24px; }
+.drawer h3 { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.drawer .call { color: var(--muted); margin: 0 0 6px; word-break: break-all; }
+.drawer pre { margin: 0; padding: 12px 14px; overflow: auto; background: var(--code); border: 1px solid var(--border); border-radius: 8px; }
+.drawer p { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 90vw; padding: 10px 16px; border-radius: 8px; background: var(--fg); color: var(--bg); box-shadow: 0 6px 24px rgba(0,0,0,.2); z-index: 20; }
 @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
   <span class="brand">Todos</span>
-  <span class="user" id="user" hidden></span>
-  <button class="link" id="logout" hidden>Log out</button>
-  <button class="link danger" id="logout-all" hidden title="Ends the session on every device">Log out everywhere</button>
+  <span id="signed-in" hidden style="display: contents">
+    <button class="user" id="user" title="Rename yourself"></button>
+    <button class="dbg" id="user-debug" title="Show your exports">{ }</button>
+    <button class="link toggle" id="debug-toggle" aria-pressed="false" hidden title="Show the exports of every object">Debug</button>
+    <form method="post" action="/logout"><button class="link">Log out</button></form>
+    <button class="link danger" id="logout-all" title="Ends the session on every device">Log out everywhere</button>
+  </span>
   <a class="link" href="/api">API</a>
 </header>
 
 <div class="panel signin" id="signin" hidden>
   <h1>Shared todo lists</h1>
   <p>A small demo app built on lux-go.</p>
-  <a class="btn" href="/authcog?redirect_to=/">Sign in with AuthCog</a>
-  <p class="dev" id="dev-hint" hidden>Running locally? <a href="/?uref=dev@example.com">Continue as Dev User</a></p>
+  <div class="actions">
+    <a class="btn" id="authcog" href="/authcog?redirect_to=/">Sign in with AuthCog</a>
+    <a class="btn secondary" id="dev-login" href="/?uref=dev@example.com" hidden>Continue as Dev User</a>
+  </div>
+  <p class="note" id="dev-note" hidden>Dev login works in development from localhost only.</p>
 </div>
 
 <div class="layout" id="app" hidden>
@@ -106,16 +136,23 @@ section.panel { padding: 20px 24px; min-height: 320px; }
   <section class="panel">
     <div class="empty" id="no-list">Create a list to get started.</div>
     <div id="list" hidden>
-      <div class="title"><h1 id="list-name"></h1></div>
+      <div class="title">
+        <h1 id="list-name"></h1>
+        <button class="dbg" id="list-debug" title="Show this list's exports">{ }</button>
+        <a class="link" id="list-text" target="_blank">Text</a>
+        <button class="link" id="list-link" title="Copy a link that signs in first">Copy link</button>
+      </div>
       <div class="members" id="list-members"></div>
       <form class="row" id="new-todo">
         <input type="text" name="title" placeholder="What needs doing?" maxlength="200" required>
+        <input type="date" name="due" title="Due date (optional)">
         <button class="btn">Add</button>
       </form>
       <ul class="todos" id="todos"></ul>
       <button class="link more" id="todos-more" hidden>Load more</button>
       <div class="footer">
         <span class="count" id="count"></span>
+        <button class="link" id="check-all">Check all</button>
         <button class="link" id="clear-done">Clear done</button>
         <button class="link danger" id="delete-list">Delete list</button>
       </div>
@@ -130,11 +167,19 @@ section.panel { padding: 20px 24px; min-height: 320px; }
   </section>
 </div>
 
+<aside class="drawer" id="drawer" hidden>
+  <header>
+    <span class="brand" id="drawer-title"></span>
+    <button class="link" id="drawer-close">Close</button>
+  </header>
+  <div class="body" id="drawer-body"></div>
+</aside>
+
 <div class="toast" id="toast" hidden></div>
 
 <script>
 const $ = (id) => document.getElementById(id)
-const state = { me: null, lists: [], listsNext: null, list: null, todos: [], todosNext: null }
+const state = { info: null, me: null, lists: [], listsNext: null, list: null, todos: [], todosNext: null }
 
 // api calls POST /api/<name>; it resolves with data or throws the error object.
 async function api(name, params) {
@@ -157,7 +202,7 @@ function toast(message) {
   toastTimer = setTimeout(() => { $("toast").hidden = true }, 3500)
 }
 
-// run wraps a UI action: errors become a toast, a conflict reloads the list first.
+// run wraps a UI action: errors become a toast, a conflict reloads the todos first.
 async function run(fn) {
   try {
     await fn()
@@ -180,6 +225,43 @@ function avatar(user) {
   return el("span", { className: "avatar" }, initials)
 }
 
+function dueLabel(todo) {
+  if (!todo.due_at) return ""
+  const due = new Date(todo.due_at)
+  const overdue = !todo.done && due < new Date(new Date().toDateString())
+  const text = "due " + due.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
+  return el("span", { className: "meta" + (overdue ? " overdue" : "") }, text)
+}
+
+// debug shows both exports of one object as the server builds them right now (dev-only action
+// debug/export), plus the cache stats after the call.
+async function debug(model, ref) {
+  $("drawer-title").textContent = model + " " + ref
+  const body = $("drawer-body")
+  body.replaceChildren(el("p", {}, "Loading..."))
+  $("drawer").hidden = false
+  const params = { model, ref }
+  const { small, full } = await api("debug/export", params)
+  const stats = await (await fetch("/debug/cache")).json()
+  const block = (title, value, note) => [el("h3", {}, title), note ? el("p", {}, note) : "", el("pre", {}, JSON.stringify(value, null, 2))]
+  body.replaceChildren(
+    el("div", { className: "call" }, el("code", {}, "POST /api/debug/export " + JSON.stringify(params))),
+    ...block("Small export", small, "Used in lists and whenever another object nests this one; nested objects are always small."),
+    ...block("Full export", full, "What show, create and update return."),
+    ...block("Cache", stats, "GET /debug/cache. Every export is cached on its own; nested objects are composed when the response is written."),
+  )
+}
+
+$("drawer-close").onclick = () => { $("drawer").hidden = true }
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") $("drawer").hidden = true })
+
+$("debug-toggle").onclick = () => {
+  const on = !document.body.classList.contains("debug")
+  document.body.classList.toggle("debug", on)
+  $("debug-toggle").setAttribute("aria-pressed", on)
+  localStorage.setItem("debug", on ? "1" : "")
+}
+
 function renderUser() {
   $("user").replaceChildren(avatar(state.me), state.me.name || state.me.email)
 }
@@ -200,6 +282,7 @@ function renderList() {
   $("list").hidden = !list
   if (!list) return
   $("list-name").textContent = list.name
+  $("list-text").href = "/lists/" + list.ref + "/text"
   const people = [list.owner, ...list.members].filter(Boolean).map((u) => u.name || u.email)
   $("list-members").textContent = people.length > 1 ? "Shared by " + people.join(", ") : "Only you"
   $("delete-list").hidden = list.owner?.ref !== state.me.ref
@@ -214,14 +297,16 @@ function renderTodos() {
       Object.assign(todo, updated)
       renderTodos()
     })
-    const remove = el("button", { className: "link danger remove", title: "Delete" }, "Delete")
+    const remove = el("button", { className: "link danger remove" }, "Delete")
     remove.onclick = () => run(async () => {
       await api("todo/delete", { ref: todo.ref })
       state.todos = state.todos.filter((t) => t.ref !== todo.ref)
       renderTodos()
     })
-    const by = todo.creator && todo.creator.ref !== state.me.ref ? el("span", { className: "by" }, todo.creator.name) : ""
-    return el("li", { className: todo.done ? "done" : "" }, check, el("span", { className: "text" }, todo.title), by, remove)
+    const dbg = el("button", { className: "dbg", title: "Show this todo's exports" }, "{ }")
+    dbg.onclick = () => run(() => debug("todo", todo.ref))
+    const by = todo.creator && todo.creator.ref !== state.me.ref ? el("span", { className: "meta" }, todo.creator.name) : ""
+    return el("li", { className: todo.done ? "done" : "" }, check, el("span", { className: "text" }, todo.title), dueLabel(todo), by, dbg, remove)
   }))
   const left = state.todos.filter((t) => !t.done).length
   $("count").textContent = left === 1 ? "1 item left" : left + " items left"
@@ -247,12 +332,30 @@ async function loadTodos(more) {
 
 async function openList(ref) {
   state.list = ref ? await api("list/show", { ref }) : null
+  history.replaceState(null, "", ref ? "#" + ref : location.pathname)
   state.todos = []
   state.todosNext = null
   renderLists()
   renderList()
   await loadTodos()
 }
+
+$("user").onclick = () => run(async () => {
+  const name = prompt("Your name", state.me.name)
+  if (name === null || name === state.me.name) return
+  state.me = await api("user/update", { ref: state.me.ref, updated_at: state.me.updated_at, name })
+  renderUser()
+  await loadLists() // owner names in the lists are composed from the fresh user export
+  if (state.list) await openList(state.list.ref)
+})
+
+$("user-debug").onclick = () => run(() => debug("user", state.me.ref))
+$("list-debug").onclick = () => run(() => debug("list", state.list.ref))
+
+$("list-link").onclick = () => run(async () => {
+  await navigator.clipboard.writeText(location.origin + "/l/" + state.list.ref)
+  toast("Link copied")
+})
 
 $("new-list").onsubmit = (event) => run(async () => {
   event.preventDefault()
@@ -265,9 +368,12 @@ $("new-list").onsubmit = (event) => run(async () => {
 
 $("new-todo").onsubmit = (event) => run(async () => {
   event.preventDefault()
-  const input = event.target.title
-  const todo = await api("todo/create", { list_ref: state.list.ref, title: input.value })
-  input.value = ""
+  const form = event.target
+  const params = { list_ref: state.list.ref, title: form.title.value }
+  if (form.due.value) params.due_at = form.due.value + "T00:00:00Z"
+  const todo = await api("todo/create", params)
+  form.title.value = ""
+  form.due.value = ""
   state.todos.unshift(todo)
   renderTodos()
 })
@@ -279,6 +385,12 @@ $("share").onsubmit = (event) => run(async () => {
   input.value = ""
   renderList()
   toast("Shared")
+})
+
+$("check-all").onclick = () => run(async () => {
+  const changed = await api("list/check_all", { ref: state.list.ref })
+  toast(changed.length === 1 ? "Checked 1 todo" : "Checked " + changed.length + " todos")
+  await loadTodos()
 })
 
 $("clear-done").onclick = () => run(async () => {
@@ -297,20 +409,25 @@ $("delete-list").onclick = () => run(async () => {
 
 $("lists-more").onclick = () => run(() => loadLists(true))
 $("todos-more").onclick = () => run(() => loadTodos(true))
-$("logout").onclick = () => run(async () => { await api("auth/logout"); location.reload() })
 $("logout-all").onclick = () => run(async () => { await api("auth/logout_all"); location.reload() })
 
 run(async () => {
-  state.me = await api("auth/me")
-  const signedIn = !!state.me
+  state.info = await api("app/info")
+  document.title = state.info.name + " - lux-go example"
+  const signedIn = !!state.info.user
   $("signin").hidden = signedIn
   $("app").hidden = !signedIn
-  for (const id of ["user", "logout", "logout-all"]) $(id).hidden = !signedIn
-  $("dev-hint").hidden = !["localhost", "127.0.0.1", "lvh.me"].includes(location.hostname)
+  $("signed-in").hidden = !signedIn
+  $("authcog").href = state.info.sign_in + "?redirect_to=" + encodeURIComponent(location.pathname + location.hash)
+  $("dev-login").hidden = $("dev-note").hidden = !state.info.dev
+  $("debug-toggle").hidden = !state.info.dev
+  if (state.info.dev && localStorage.getItem("debug")) $("debug-toggle").click()
   if (!signedIn) return
+  state.me = await api("auth/me") // full export: rename needs its updated_at
   renderUser()
   await loadLists()
-  await openList(state.lists[0]?.ref)
+  const wanted = location.hash.slice(1)
+  await openList(state.lists.some((l) => l.ref === wanted) ? wanted : state.lists[0]?.ref)
 })
 </script>
 </body>

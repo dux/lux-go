@@ -6,7 +6,14 @@ default:
     url: postgres:///lux_go_example?host=/tmp
   cache:
     max_mb: 50
+    ttl: 30m
+  todo:
+    max_per_list: 200
 production:
-  host: https://example.com
+  host: https://todos.example.com
+  auth:
+    hosts: [todos.example.com]
+  api:
+    docs: false
   db:
     migrate: false
