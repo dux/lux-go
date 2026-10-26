@@ -1,0 +1,200 @@
+// Package cache is an in-memory LRU cache bounded by bytes, with per-entry TTL.
+//
+// Reads that race with deletes are guarded by epochs: take Epoch() before reading the source
+// data, then store with SetSince or FetchSince. A key deleted after that token is not stored,
+// so a slow read can never put back data older than a concurrent delete.
+package cache
+
+import (
+	"container/list"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+// entryOverhead approximates the bookkeeping memory of one entry (list element, map slot, struct).
+const entryOverhead = 64
+
+// defaultMaxDeleted bounds the memory of recent deletes; past it older tokens are refused.
+const defaultMaxDeleted = 100_000
+
+type entry struct {
+	key     string
+	val     []byte
+	expires time.Time // zero = never
+	cost    int64
+}
+
+// Cache is safe for concurrent use.
+type Cache struct {
+	mu        sync.Mutex
+	maxBytes  int64
+	usedBytes int64
+	lru       *list.List // front = most recently used
+	items     map[string]*list.Element
+	group     singleflight.Group
+	hits      atomic.Int64
+	misses    atomic.Int64
+
+	epoch      uint64            // bumped by every Delete and Clear
+	deleted    map[string]uint64 // key -> epoch of its last delete
+	floor      uint64            // tokens below it are refused: their deletes were forgotten
+	maxDeleted int
+}
+
+type Stats struct {
+	Items    int
+	Bytes    int64
+	MaxBytes int64
+	Hits     int64
+	Misses   int64
+}
+
+func New(maxBytes int64) *Cache {
+	return &Cache{
+		maxBytes:   maxBytes,
+		lru:        list.New(),
+		items:      map[string]*list.Element{},
+		deleted:    map[string]uint64{},
+		maxDeleted: defaultMaxDeleted,
+	}
+}
+
+// Get returns the cached value. The returned slice is shared: callers must not mutate it.
+func (c *Cache) Get(key string) ([]byte, bool) {
+	c.mu.Lock()
+	el, ok := c.items[key]
+	if ok {
+		e := el.Value.(*entry)
+		if !e.expires.IsZero() && !time.Now().Before(e.expires) {
+			c.remove(el)
+			ok = false
+		} else {
+			c.lru.MoveToFront(el)
+			c.mu.Unlock()
+			c.hits.Add(1)
+			return e.val, true
+		}
+	}
+	c.mu.Unlock()
+	c.misses.Add(1)
+	return nil, false
+}
+
+// Epoch is a token for SetSince and FetchSince: take it before reading the data to store.
+func (c *Cache) Epoch() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch
+}
+
+// Set stores val, evicting least recently used entries until it fits. An entry larger than the
+// whole cache is not stored. ttl <= 0 means no expiry.
+func (c *Cache) Set(key string, val []byte, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.set(key, val, ttl)
+}
+
+// SetSince stores val only when key was not deleted after the token since, and reports whether
+// it did.
+func (c *Cache) SetSince(key string, val []byte, ttl time.Duration, since uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if since < c.floor || c.deleted[key] > since {
+		return false
+	}
+	c.set(key, val, ttl)
+	return true
+}
+
+func (c *Cache) set(key string, val []byte, ttl time.Duration) {
+	cost := int64(len(key)+len(val)) + entryOverhead
+	var expires time.Time
+	if ttl > 0 {
+		expires = time.Now().Add(ttl)
+	}
+	if el, ok := c.items[key]; ok {
+		c.remove(el)
+	}
+	if cost > c.maxBytes {
+		return
+	}
+	for c.usedBytes+cost > c.maxBytes {
+		c.remove(c.lru.Back())
+	}
+	c.items[key] = c.lru.PushFront(&entry{key: key, val: val, expires: expires, cost: cost})
+	c.usedBytes += cost
+}
+
+// Delete removes keys, and keeps reads that started earlier from storing them again.
+func (c *Cache) Delete(keys ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	for _, key := range keys {
+		if el, ok := c.items[key]; ok {
+			c.remove(el)
+		}
+		c.deleted[key] = c.epoch
+	}
+	if len(c.deleted) > c.maxDeleted {
+		c.deleted = map[string]uint64{}
+		c.floor = c.epoch
+	}
+}
+
+// Clear removes everything, and keeps reads that started earlier from storing anything.
+func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lru.Init()
+	c.items = map[string]*list.Element{}
+	c.usedBytes = 0
+	c.epoch++
+	c.deleted = map[string]uint64{}
+	c.floor = c.epoch
+}
+
+// Fetch returns the cached value or computes it with fn, running fn once for concurrent callers.
+// An fn error is returned and nothing is cached; a value whose key was deleted while fn ran is
+// returned but not cached.
+func (c *Cache) Fetch(key string, ttl time.Duration, fn func() ([]byte, error)) ([]byte, error) {
+	return c.FetchSince(key, ttl, c.Epoch(), fn)
+}
+
+// FetchSince is Fetch for data read at the token since (see Epoch): callers with different
+// tokens never share one fn run.
+func (c *Cache) FetchSince(key string, ttl time.Duration, since uint64, fn func() ([]byte, error)) ([]byte, error) {
+	if val, ok := c.Get(key); ok {
+		return val, nil
+	}
+	val, err, _ := c.group.Do(key+"\x00"+strconv.FormatUint(since, 10), func() (any, error) {
+		val, err := fn()
+		if err != nil {
+			return nil, err
+		}
+		c.SetSince(key, val, ttl, since)
+		return val, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return val.([]byte), nil
+}
+
+func (c *Cache) Stats() Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Stats{Items: len(c.items), Bytes: c.usedBytes, MaxBytes: c.maxBytes, Hits: c.hits.Load(), Misses: c.misses.Load()}
+}
+
+// remove expects c.mu held.
+func (c *Cache) remove(el *list.Element) {
+	e := c.lru.Remove(el).(*entry)
+	delete(c.items, e.key)
+	c.usedBytes -= e.cost
+}

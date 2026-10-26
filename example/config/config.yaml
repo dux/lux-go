@@ -1,0 +1,12 @@
+default:
+  host: http://lvh.me:3000
+  secret: dev-secret-change-me-dev-secret-change-me
+  static: public
+  db:
+    url: postgres:///lux_go_example?host=/tmp
+  cache:
+    max_mb: 50
+production:
+  host: https://example.com
+  db:
+    migrate: false

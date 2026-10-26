@@ -1,0 +1,340 @@
+package lux
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"strings"
+)
+
+// Spec describes one API action, called as POST /api/<Name>.
+type Spec struct {
+	Name    string // "group/action"
+	Summary string
+	Public  bool // callable by guests
+}
+
+// Param is one body key of an action.
+type Param struct {
+	Name     string
+	Type     string // string|integer|number|boolean|string[]|object
+	Desc     string
+	Required bool
+}
+
+type action struct {
+	Spec
+	params []Param
+	call   func(c *Ctx, fields map[string]json.RawMessage) (any, error)
+}
+
+func (a *action) group() string {
+	group, _, _ := strings.Cut(a.Name, "/")
+	return group
+}
+
+var actionName = regexp.MustCompile(`^[a-z][a-z0-9_]*/[a-z][a-z0-9_]*$`)
+
+const maxRequestBody = 1 << 20
+
+// API registers a custom action. P is a struct whose fields are the body params: the json tag
+// names them, lux:"required" requires them, doc:"..." describes them.
+//
+//	lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lux.Ctx, p struct{}) (any, error) { ... })
+func API[P any](app *App, spec Spec, fn func(c *Ctx, p P) (any, error)) {
+	app.mustNotStart()
+	t := reflect.TypeFor[P]()
+	if t.Kind() != reflect.Struct {
+		panic(fmt.Sprintf("lux: action %s: params must be a struct, got %s", spec.Name, t))
+	}
+	var params []Param
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			panic(fmt.Sprintf("lux: action %s: %s.%s needs a json tag", spec.Name, t.Name(), f.Name))
+		}
+		kind, ok := paramType(f.Type)
+		if !ok {
+			panic(fmt.Sprintf("lux: action %s: %s.%s: unsupported type %s", spec.Name, t.Name(), f.Name, f.Type))
+		}
+		required := false
+		if tag := f.Tag.Get("lux"); tag != "" {
+			if tag != "required" {
+				panic(fmt.Sprintf("lux: action %s: %s.%s: unknown lux tag %q", spec.Name, t.Name(), f.Name, tag))
+			}
+			required = true
+		}
+		params = append(params, Param{Name: name, Type: kind, Desc: f.Tag.Get("doc"), Required: required})
+	}
+	app.addAction(&action{Spec: spec, params: params, call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+		var p P
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(encoded, &p); err != nil {
+			return nil, Invalid(err.Error())
+		}
+		return fn(c, p)
+	}})
+}
+
+// paramType maps a Go field type to its API type.
+func paramType(t reflect.Type) (string, bool) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t {
+	case reflect.TypeFor[string]():
+		return "string", true
+	case reflect.TypeFor[bool]():
+		return "boolean", true
+	case reflect.TypeFor[int](), reflect.TypeFor[int32](), reflect.TypeFor[int64]():
+		return "integer", true
+	case reflect.TypeFor[float64]():
+		return "number", true
+	case reflect.TypeFor[[]string]():
+		return "string[]", true
+	case reflect.TypeFor[map[string]any]():
+		return "object", true
+	}
+	return "", false
+}
+
+// addAction expects registration still open; the caller checks it.
+func (a *App) addAction(act *action) {
+	if !actionName.MatchString(act.Name) {
+		panic(fmt.Sprintf("lux: action name %q must match %s", act.Name, actionName))
+	}
+	if _, dup := a.actions[act.Name]; dup {
+		panic(fmt.Sprintf("lux: action %s already registered", act.Name))
+	}
+	seen := map[string]bool{}
+	for _, p := range act.params {
+		if seen[p.Name] {
+			panic(fmt.Sprintf("lux: action %s: param %q twice", act.Name, p.Name))
+		}
+		seen[p.Name] = true
+	}
+	a.actions[act.Name] = act
+}
+
+func (a *App) serveAction(c *Ctx) error {
+	r := c.R
+	name := r.PathValue("model") + "/" + r.PathValue("action")
+	act, ok := a.actions[name]
+	if !ok {
+		writeEnvelopeError(c.W, &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: "no action " + name + "; see GET /api"})
+		return nil
+	}
+	data, err := a.runAction(c, act)
+	if err != nil {
+		writeEnvelopeError(c.W, err)
+		return nil
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(envelope{OK: true, Data: data}); err != nil {
+		writeEnvelopeError(c.W, err)
+		return nil
+	}
+	c.W.Header().Set("Content-Type", "application/json; charset=utf-8")
+	c.W.WriteHeader(http.StatusOK)
+	_, _ = c.W.Write(buf.Bytes())
+	return nil
+}
+
+type envelope struct {
+	OK   bool `json:"ok"`
+	Data any  `json:"data"`
+}
+
+// failure is the envelope with no data key.
+type failure struct {
+	OK    bool   `json:"ok"`
+	Error *Error `json:"error"`
+}
+
+func (a *App) runAction(c *Ctx, act *action) (any, error) {
+	r := c.R
+	if !act.Public && c.UserRef() == "" {
+		return nil, Unauthorized("log in first")
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+			return nil, Forbidden("cross-origin request")
+		}
+	}
+	// Content-Type is checked once the body is read: an empty body needs none, since SameSite=Lax
+	// cookies and the Origin check already keep cross-site form posts out.
+	fields, err := readParams(c.W, r, act)
+	if err != nil {
+		return nil, err
+	}
+	return act.call(c, fields)
+}
+
+// readParams decodes the body as one JSON object and checks it against the action's params:
+// unknown keys are refused, null is absent, and type and required errors come back together.
+func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string]json.RawMessage, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	if err != nil {
+		return nil, Invalid("the body must be at most 1 MiB")
+	}
+	fields := map[string]json.RawMessage{}
+	if body = bytes.TrimSpace(body); len(body) > 0 {
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			return nil, Invalid("Content-Type must be application/json")
+		}
+		if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+			return nil, Invalid("the body must be one JSON object")
+		}
+	}
+	params := map[string]Param{}
+	for _, p := range act.params {
+		params[p.Name] = p
+	}
+	for key, value := range fields {
+		if _, ok := params[key]; !ok {
+			return nil, Invalid(fmt.Sprintf("%s takes no param %q; it takes: %s", act.Name, key, paramNames(act)))
+		}
+		if string(value) == "null" {
+			delete(fields, key)
+		}
+	}
+	bad := &Error{Status: http.StatusBadRequest, Code: "invalid_request", Fields: map[string]string{}}
+	var msgs []string
+	for _, p := range act.params {
+		value, present := fields[p.Name]
+		msg := ""
+		switch {
+		case present && !typeOK(p.Type, value):
+			msg = "must be " + typeNoun(p.Type)
+		case p.Required && blank(value):
+			msg = "is required"
+		}
+		if msg != "" {
+			bad.Fields[p.Name] = msg
+			msgs = append(msgs, p.Name+" "+msg)
+		}
+	}
+	if len(msgs) > 0 {
+		bad.Message = strings.Join(msgs, ", ")
+		return nil, bad
+	}
+	return fields, nil
+}
+
+func typeOK(kind string, value json.RawMessage) bool {
+	var err error
+	switch kind {
+	case "string":
+		var v string
+		err = json.Unmarshal(value, &v)
+	case "integer":
+		var v int64
+		err = json.Unmarshal(value, &v)
+	case "number":
+		var v float64
+		err = json.Unmarshal(value, &v)
+	case "boolean":
+		var v bool
+		err = json.Unmarshal(value, &v)
+	case "string[]":
+		var v []string
+		err = json.Unmarshal(value, &v)
+	case "object":
+		var v map[string]any
+		err = json.Unmarshal(value, &v)
+	default:
+		return json.Valid(value)
+	}
+	return err == nil
+}
+
+func typeNoun(kind string) string {
+	switch kind {
+	case "string":
+		return "a string"
+	case "integer":
+		return "an integer"
+	case "number":
+		return "a number"
+	case "boolean":
+		return "true or false"
+	case "string[]":
+		return "an array of strings"
+	case "object":
+		return "an object"
+	}
+	return "valid JSON"
+}
+
+// blank is a missing required value: absent, a whitespace-only string or an empty array.
+func blank(value json.RawMessage) bool {
+	if len(value) == 0 {
+		return true
+	}
+	var text string
+	if json.Unmarshal(value, &text) == nil {
+		return strings.TrimSpace(text) == ""
+	}
+	var list []any
+	if json.Unmarshal(value, &list) == nil {
+		return len(list) == 0
+	}
+	return false
+}
+
+func paramNames(act *action) string {
+	if len(act.params) == 0 {
+		return "nothing"
+	}
+	names := make([]string, len(act.params))
+	for i, p := range act.params {
+		names[i] = p.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+// serveAPINotFound answers every other /api/ path: 405 for a non-POST action path, else 404.
+func (a *App) serveAPINotFound(c *Ctx) error {
+	r := c.R
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] != "" && r.Method != http.MethodPost {
+		c.W.Header().Set("Allow", http.MethodPost)
+		writeEnvelopeError(c.W, &Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "actions take POST only; see GET /api"})
+		return nil
+	}
+	writeEnvelopeError(c.W, &Error{Status: http.StatusNotFound, Code: "unknown_action", Message: fmt.Sprintf("%s %s is not an API route; see GET /api", r.Method, r.URL.Path)})
+	return nil
+}
+
+// writeEnvelopeError writes {"ok":false,"error":{...}}: an *Error with its status, anything else
+// as a logged 500.
+func writeEnvelopeError(w http.ResponseWriter, err error) {
+	var e *Error
+	if !errors.As(err, &e) {
+		slog.Error("lux: action", "err", err)
+		e = &Error{Status: http.StatusInternalServerError, Code: "internal", Message: "internal error"}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(failure{Error: e})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(e.Status)
+	_, _ = w.Write(buf.Bytes())
+}

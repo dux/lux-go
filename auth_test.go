@@ -1,0 +1,336 @@
+package lux
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestSessionCookie(t *testing.T) {
+	app := newApp(t, nil, nil)
+	sign := func(s session) string {
+		v, err := app.signValue("lux-session", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	valid := sign(session{Ref: "abc", Exp: time.Now().Add(time.Hour).Unix()})
+	encoded, sig, _ := strings.Cut(valid, ".")
+	other := sign(session{Ref: "xyz", Exp: time.Now().Add(time.Hour).Unix()})
+	otherEncoded, _, _ := strings.Cut(other, ".")
+	stateSigned, _ := app.signValue("lux-auth-state", session{Ref: "abc", Exp: time.Now().Add(time.Hour).Unix()})
+	flipped := "A" + sig[1:]
+	if sig[0] == 'A' {
+		flipped = "B" + sig[1:]
+	}
+
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{"round trip", valid, "abc"},
+		{"tampered payload", otherEncoded + "." + sig, ""},
+		{"tampered signature", encoded + "." + flipped, ""},
+		{"other purpose key", stateSigned, ""},
+		{"expired", sign(session{Ref: "abc", Exp: time.Now().Add(-time.Second).Unix()}), ""},
+		{"garbage", "nope", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.AddCookie(&http.Cookie{Name: "lux_session", Value: tc.value})
+			got, _ := app.session(req)
+			if got.Ref != tc.want {
+				t.Errorf("ref = %q, want %q", got.Ref, tc.want)
+			}
+		})
+	}
+}
+
+func authRequest(target, host string, cookies []*http.Cookie) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.Host = host
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	return req
+}
+
+func authDo(app *App, req *http.Request) *http.Response {
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	return rec.Result()
+}
+
+func cookieNamed(res *http.Response, name string) *http.Cookie {
+	for _, c := range res.Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// start begins a sign-in and returns the state and the challenge cookie.
+func start(t *testing.T, app *App, host string, cookies []*http.Cookie) (string, *http.Cookie) {
+	t.Helper()
+	res := authDo(app, authRequest("/authcog?redirect_to=/dash", host, cookies))
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("start status = %d", res.StatusCode)
+	}
+	loc, _ := url.Parse(res.Header.Get("Location"))
+	return loc.Query().Get("state"), cookieNamed(res, stateCookie)
+}
+
+func TestAuthStart(t *testing.T) {
+	app := newApp(t, nil, nil)
+	res := authDo(app, authRequest("/authcog", "app.lvh.me:3000", nil))
+	loc := res.Header.Get("Location")
+	if res.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "https://auth.authcog.com/d:app.lvh.me/p:3000/s:http?state=") {
+		t.Errorf("start = %d %q", res.StatusCode, loc)
+	}
+	if c := cookieNamed(res, stateCookie); c == nil || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Errorf("state cookie = %+v", c)
+	}
+
+	for _, host := range []string{"evil.test", "lvh.me.evil.test:3000", "xlvh.me"} {
+		if res := authDo(app, authRequest("/authcog", host, nil)); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("host %s: status %d, want 400", host, res.StatusCode)
+		}
+	}
+}
+
+func TestAuthCallback(t *testing.T) {
+	app := newApp(t, nil, nil)
+	var exchanged []string
+	app.Exchange = func(_ context.Context, realm, dest, callback string) (Profile, error) {
+		exchanged = append(exchanged, realm+dest+"?user="+callback)
+		return Profile{Email: " Ann@Example.com ", Name: "Ann", Avatar: "https://img/ann.png"}, nil
+	}
+	const host = "lvh.me:3000"
+	state1, cookie := start(t, app, host, nil)
+	state2, cookie := start(t, app, host, []*http.Cookie{cookie})
+
+	// a wrong state is refused and keeps the pending challenges
+	res := authDo(app, authRequest("/authcog?callback=h&state=wrong", host, []*http.Cookie{cookie}))
+	if res.StatusCode != http.StatusBadRequest || cookieNamed(res, stateCookie) != nil {
+		t.Fatalf("wrong state: %d, cookie %v", res.StatusCode, cookieNamed(res, stateCookie))
+	}
+
+	res = authDo(app, authRequest("/authcog?callback=hash1&state="+url.QueryEscape(state1), host, []*http.Cookie{cookie}))
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/dash" {
+		t.Fatalf("callback = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if len(exchanged) != 1 || exchanged[0] != "auth.authcog.com/d:lvh.me/p:3000/s:http?user=hash1" {
+		t.Errorf("exchange = %v", exchanged)
+	}
+	sess := cookieNamed(res, "lux_session")
+	users, err := Select[User](system(app), "WHERE email = $1", "ann@example.com")
+	if err != nil || len(users) != 1 || users[0].Name != "Ann" || users[0].Avatar != "https://img/ann.png" {
+		t.Fatalf("user = %+v, %v", users, err)
+	}
+	if s, ok := app.session(authRequest("/", host, []*http.Cookie{sess})); !ok || s.Ref != users[0].Ref {
+		t.Errorf("session ref = %q, want %q", s.Ref, users[0].Ref)
+	}
+
+	// the spent challenge is gone, the other one still works
+	cookie = cookieNamed(res, stateCookie)
+	if res := authDo(app, authRequest("/authcog?callback=hash1&state="+url.QueryEscape(state1), host, []*http.Cookie{cookie})); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("replayed state: %d, want 400", res.StatusCode)
+	}
+	if res := authDo(app, authRequest("/authcog?callback=hash2&state="+url.QueryEscape(state2), host, []*http.Cookie{cookie})); res.StatusCode != http.StatusSeeOther {
+		t.Errorf("second challenge: %d, want 303", res.StatusCode)
+	}
+	if n, _ := Select[User](system(app), ""); len(n) != 1 {
+		t.Errorf("users after second sign-in = %d, want 1", len(n))
+	}
+
+	// a challenge started on one host cannot finish on another
+	state3, cookie := start(t, app, host, nil)
+	if res := authDo(app, authRequest("/authcog?callback=h&state="+url.QueryEscape(state3), "app.lvh.me:3000", []*http.Cookie{cookie})); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("changed destination: %d, want 400", res.StatusCode)
+	}
+}
+
+func TestDevImpersonation(t *testing.T) {
+	app := newApp(t, nil, nil)
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	me := func(remote, auth string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/me", strings.NewReader("{}"))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", auth)
+		return do(app, req)
+	}
+	for _, tc := range []struct {
+		name, remote, auth string
+		status             int
+		ref                any
+	}{
+		{"email from loopback", "127.0.0.1:1234", "Bearer ann@example.com", 200, ann.Ref},
+		{"ref from ipv6 loopback", "[::1]:1234", "Bearer " + ann.Ref, 200, ann.Ref},
+		{"remote is ignored", "10.0.0.1:1234", "Bearer ann@example.com", 200, nil},
+		{"unknown user", "127.0.0.1:1234", "Bearer nobody@example.com", 401, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := me(tc.remote, tc.auth)
+			if status != tc.status {
+				t.Fatalf("status = %d, body %s", status, body)
+			}
+			if status != 200 {
+				return
+			}
+			var ref any
+			if data, ok := decode(t, body)["data"].(map[string]any); ok {
+				ref = data["ref"]
+			}
+			if ref != tc.ref {
+				t.Errorf("data ref = %v, want %v (%s)", ref, tc.ref, body)
+			}
+		})
+	}
+
+	app.Config.Env = "production"
+	if status, body := me("127.0.0.1:1234", "Bearer ann@example.com"); status != 200 || decode(t, body)["data"] != nil {
+		t.Errorf("production bearer: %d %s, want guest", status, body)
+	}
+	app.Config.Env = "test"
+
+	req := httptest.NewRequest(http.MethodGet, "/x?uref=ann@example.com&a=1", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	res := authDo(app, req)
+	if res.StatusCode != http.StatusFound || res.Header.Get("Location") != "/x?a=1" || cookieNamed(res, "lux_session") == nil {
+		t.Errorf("uref = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+func TestSessionUserFromCache(t *testing.T) {
+	counter := &userQueryCounter{}
+	app := newApp(t, func(pc *pgxpool.Config) { pc.ConnConfig.Tracer = counter }, nil)
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	value, err := app.signValue("lux-session", session{Ref: ann.Ref, Exp: time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := func() (*http.Response, map[string]any) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/me", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "lux_session", Value: value})
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		data, _ := decode(t, rec.Body.String())["data"].(map[string]any)
+		return rec.Result(), data
+	}
+
+	counter.n.Store(0)
+	for range 3 {
+		if _, data := me(); data["name"] != "Ann" {
+			t.Fatalf("me = %v", data)
+		}
+	}
+	if n := counter.n.Load(); n != 1 {
+		t.Errorf("user queries for 3 requests = %d, want 1", n)
+	}
+
+	ann.Name = "Ann Renamed"
+	if err := system(app).Update(ann); err != nil {
+		t.Fatal(err)
+	}
+	if _, data := me(); data["name"] != "Ann Renamed" {
+		t.Errorf("me after update = %v", data)
+	}
+
+	if err := system(app).Delete(ann); err != nil {
+		t.Fatal(err)
+	}
+	res, data := me()
+	if data != nil {
+		t.Errorf("me after delete = %v, want guest", data)
+	}
+	if c := cookieNamed(res, "lux_session"); c == nil || c.MaxAge >= 0 {
+		t.Errorf("session cookie not cleared: %+v", c)
+	}
+}
+
+func TestCachedRowRoundTrip(t *testing.T) {
+	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item", "items") })
+	note := "a <note> & more"
+	in := &itemV2{Title: "t", Count: 42, Tags: []string{"x", "y"}, Note: &note}
+	empty := &itemV2{Title: "empty"}
+	for _, obj := range []*itemV2{in, empty} {
+		if err := system(app).Create(obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := app.byName["item"]
+	for _, want := range []*itemV2{in, empty} {
+		for range 2 { // first from the database, then from the cache
+			got, err := app.cachedRow(context.Background(), s, want.Ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := got.(*itemV2)
+			if want.Tags == nil {
+				want.Tags = []string{}
+			}
+			g.epoch, want.epoch = 0, 0
+			if !reflect.DeepEqual(g, want) {
+				t.Errorf("cached row =\n%+v\nwant\n%+v", g, want)
+			}
+			g.Title = "mutated"
+		}
+	}
+	if got, err := app.cachedRow(context.Background(), s, "missing"); got != nil || err != nil {
+		t.Errorf("missing row = %v, %v", got, err)
+	}
+}
+
+func TestLogoutAll(t *testing.T) {
+	app := newApp(t, nil, nil)
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	cookie := func(ver int) *http.Cookie {
+		v, err := app.signValue("lux-session", session{Ref: ann.Ref, Ver: int64(ver), Exp: time.Now().Add(time.Hour).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Cookie{Name: "lux_session", Value: v}
+	}
+	post := func(action string, c *http.Cookie) (*http.Response, map[string]any) {
+		req := httptest.NewRequest(http.MethodPost, "/api/"+action, nil)
+		req.AddCookie(c)
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		res := decode(t, rec.Body.String())
+		data, _ := res["data"].(map[string]any)
+		if res["ok"] != true {
+			data = res["error"].(map[string]any)
+		}
+		return rec.Result(), data
+	}
+	laptop, phone := cookie(0), cookie(0)
+	if _, me := post("auth/me", phone); me["ref"] != ann.Ref {
+		t.Fatalf("phone before = %v", me)
+	}
+	if res, _ := post("auth/logout_all", laptop); res.StatusCode != 200 || cookieNamed(res, "lux_session") == nil {
+		t.Fatalf("logout_all = %d", res.StatusCode)
+	}
+	res, me := post("auth/me", phone)
+	if me != nil {
+		t.Errorf("phone after logout_all = %v, want guest", me)
+	}
+	if c := cookieNamed(res, "lux_session"); c == nil || c.MaxAge >= 0 {
+		t.Errorf("phone cookie not cleared: %+v", c)
+	}
+	if _, me := post("auth/me", cookie(1)); me["ref"] != ann.Ref {
+		t.Errorf("new session after logout_all = %v", me)
+	}
+	if status, body := call(t, app, "ann@example.com", "user/update", `{"ref":"`+ann.Ref+`","session_version":0}`); status != 400 {
+		t.Errorf("user/update session_version = %d %s", status, body)
+	}
+}

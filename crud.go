@@ -1,0 +1,175 @@
+package lux
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"time"
+)
+
+// registerCRUD adds the generated actions of a model: show, create, update, delete, and list
+// when the model has a Scope method, limited by lux.Only.
+func registerCRUD(app *App, s *schema, o registerOptions) {
+	_, scoped := s.newObject().(Scoper)
+	if o.only != nil && o.only["list"] && !scoped {
+		panic(fmt.Sprintf("lux: %s/list needs a Scope method on %s", s.name, s.typ.Name()))
+	}
+	want := func(verb string) bool {
+		if o.only != nil {
+			return o.only[verb]
+		}
+		return verb != "list" || scoped
+	}
+
+	refParam := Param{Name: "ref", Type: "string", Desc: "the " + s.name + "'s ref", Required: true}
+	versionParam := Param{Name: "updated_at", Type: "string", Desc: "the updated_at you last read; a newer one fails with 409 conflict"}
+	var createParams, updateParams []Param
+	for _, f := range s.writable() {
+		p := Param{Name: f.column, Type: crudParamType(f.goType), Desc: f.doc}
+		updateParams = append(updateParams, p)
+		p.Required = f.required
+		createParams = append(createParams, p)
+	}
+
+	if want("show") {
+		app.addAction(&action{
+			Spec:   Spec{Name: s.name + "/show", Summary: "Shows one " + s.name + " (full export)."},
+			params: []Param{refParam},
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				obj, err := findChecked(c, s, fields)
+				if err != nil {
+					return nil, err
+				}
+				return c.ExportFull(obj), nil
+			},
+		})
+	}
+	if want("create") {
+		app.addAction(&action{
+			Spec:   Spec{Name: s.name + "/create", Summary: "Creates a " + s.name + " and returns its full export."},
+			params: createParams,
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				obj := s.newObject()
+				if err := assign(s, obj, fields); err != nil {
+					return nil, err
+				}
+				if err := c.Create(obj); err != nil {
+					return nil, err
+				}
+				return c.ExportFull(obj), nil
+			},
+		})
+	}
+	if want("update") {
+		app.addAction(&action{
+			Spec:   Spec{Name: s.name + "/update", Summary: "Changes the given fields of a " + s.name + " and returns its full export."},
+			params: append([]Param{refParam, versionParam}, updateParams...),
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				obj, err := findChecked(c, s, fields)
+				if err != nil {
+					return nil, err
+				}
+				if raw, ok := fields["updated_at"]; ok {
+					var seen time.Time
+					if json.Unmarshal(raw, &seen) != nil {
+						return nil, InvalidField("updated_at", "must be an RFC 3339 time")
+					}
+					if !seen.Equal(obj.record().UpdatedAt) {
+						return nil, Conflict(s.name + " was changed by someone else; reload it and try again")
+					}
+				}
+				if err := Authorize(c, obj, Update); err != nil {
+					return nil, err
+				}
+				delete(fields, "ref")
+				delete(fields, "updated_at")
+				if err := assign(s, obj, fields); err != nil {
+					return nil, err
+				}
+				if err := c.Update(obj); err != nil {
+					return nil, err
+				}
+				return c.ExportFull(obj), nil
+			},
+		})
+	}
+	if want("delete") {
+		app.addAction(&action{
+			Spec:   Spec{Name: s.name + "/delete", Summary: "Deletes a " + s.name + "."},
+			params: []Param{refParam},
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				obj, err := findChecked(c, s, fields)
+				if err != nil {
+					return nil, err
+				}
+				return nil, c.Delete(obj)
+			},
+		})
+	}
+	if want("list") {
+		app.addAction(&action{
+			Spec:   Spec{Name: s.name + "/list", Summary: "Lists " + s.name + " objects, newest first (small exports), one page at a time."},
+			params: pageParams,
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				limit, cursor, err := readPageParams(fields)
+				if err != nil {
+					return nil, err
+				}
+				where, args := s.newObject().(Scoper).Scope(c)
+				objs, next, err := page(c, s, where, args, limit, cursor)
+				if err != nil {
+					return nil, err
+				}
+				return pageExport(c.exportMany(objs, false), next), nil
+			},
+		})
+	}
+}
+
+// findChecked loads the object named by the ref param and checks the Read policy.
+func findChecked(c *Ctx, s *schema, fields map[string]json.RawMessage) (Model, error) {
+	var ref string
+	_ = json.Unmarshal(fields["ref"], &ref)
+	obj, err := loadOne(c.Context(), c.App, c.db(), s, "ref = $1", ref)
+	if err != nil {
+		return nil, err
+	}
+	if obj == nil {
+		return nil, NotFound(s.name + " not found")
+	}
+	if err := Authorize(c, obj, Read); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// assign decodes each present param into its field.
+func assign(s *schema, obj Model, fields map[string]json.RawMessage) error {
+	v := reflect.ValueOf(obj).Elem()
+	for col, raw := range fields {
+		f := s.byColumn[col]
+		target := v.FieldByIndex(f.index)
+		if f.goType.Kind() == reflect.Pointer {
+			target.Set(reflect.New(f.goType.Elem()))
+			target = target.Elem()
+		}
+		if err := json.Unmarshal(raw, target.Addr().Interface()); err != nil {
+			if target.Type() == reflect.TypeFor[time.Time]() {
+				return InvalidField(col, "must be an RFC 3339 time")
+			}
+			return InvalidField(col, "is invalid")
+		}
+	}
+	return nil
+}
+
+func crudParamType(t reflect.Type) string {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == reflect.TypeFor[time.Time]() {
+		return "string"
+	}
+	kind, _ := paramType(t)
+	return kind
+}
