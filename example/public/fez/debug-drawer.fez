@@ -126,7 +126,7 @@
         <p>What show, create and update return.</p>
         <pre>{json(data.full)}</pre>
         <h3>Cache</h3>
-        <p>GET /debug/cache. Every export is cached on its own; nested objects are composed when the response is written.</p>
+        <p>GET /debug/cache. Exports are built on every call; what an export wraps in lux.Cached (a list's todo rows) stays cached until a write drops it, and nested users come from the row cache.</p>
         <pre>{json(data.cache)}</pre>
       {:catch error}
         <p>{error.message}</p>

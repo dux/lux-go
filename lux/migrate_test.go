@@ -8,26 +8,29 @@ import (
 	"github.com/dux/lux-go/lux/internal/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/uptrace/bun"
 )
 
 type itemV1 struct {
+	bun.BaseModel `bun:"table:items"`
 	Record
-	Title string `db:"title" lux:"unique"`
+	Title string `bun:"title" lux:"unique"`
 }
 
-func (*itemV1) Export(*Export)         {}
-func (*itemV1) Can(*Ctx, Action) error { return nil }
+func (*itemV1) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*itemV1) Can(*Ctx, Action) error         { return nil }
 
 type itemV2 struct {
+	bun.BaseModel `bun:"table:items"`
 	Record
-	Title string   `db:"title" lux:"unique"`
-	Count int      `db:"count"`
-	Tags  []string `db:"tags" lux:"index"`
-	Note  *string  `db:"note"`
+	Title string   `bun:"title" lux:"unique"`
+	Count int      `bun:"count"`
+	Tags  []string `bun:"tags,array" lux:"index"`
+	Note  *string  `bun:"note"`
 }
 
-func (*itemV2) Export(*Export)         {}
-func (*itemV2) Can(*Ctx, Action) error { return nil }
+func (*itemV2) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*itemV2) Can(*Ctx, Action) error         { return nil }
 
 func columns(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
@@ -71,10 +74,11 @@ func TestMigrate(t *testing.T) {
 	ctx := context.Background()
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	pool := testdb.Pool(t)
+	pc := testdb.Config(t)
 
-	v1 := NewWithPool(cfg, pool)
-	Register[itemV1](v1, "item", "items")
+	v1 := openApp(t, cfg, pc)
+	pool := v1.pool
+	Register[itemV1](v1, "item")
 	if err := v1.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -89,8 +93,8 @@ func TestMigrate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v2 := NewWithPool(cfg, pool)
-	Register[itemV2](v2, "item", "items")
+	v2 := openApp(t, cfg, pc)
+	Register[itemV2](v2, "item")
 	for range 2 { // the second run is a no-op
 		if err := v2.Migrate(ctx); err != nil {
 			t.Fatal(err)
@@ -113,7 +117,8 @@ func TestMigrate(t *testing.T) {
 		t.Errorf("gin index = %q", def)
 	}
 
-	items, err := Select[itemV2](system(v2), "WHERE title = $1", "kept")
+	var items []*itemV2
+	err := system(v2).DB().NewSelect().Model(&items).Where("title = ?", "kept").Scan(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

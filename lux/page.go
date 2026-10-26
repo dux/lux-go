@@ -7,15 +7,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
-// Scoper is optional on a model. Scope returns the SQL condition (placeholders from $1) that
-// selects the rows c may list; it turns on the generated <name>/list. Scope is called on a zero
-// value, so it must only use c.
+// Scoper is optional on a model. Scope narrows the query to the rows c may list; it turns on the
+// generated <name>/list. Scope is called on a zero value, so it must only use c.
 //
-//	func (*Todo) Scope(c *lux.Ctx) (string, []any) { return "creator_ref = $1", []any{c.UserRef()} }
+//	func (*Todo) Scope(c *lux.Ctx, q *bun.SelectQuery) *bun.SelectQuery {
+//		return q.Where("creator_ref = ?", c.UserRef())
+//	}
 type Scoper interface {
-	Scope(c *Ctx) (where string, args []any)
+	Scope(c *Ctx, q *bun.SelectQuery) *bun.SelectQuery
 }
 
 const (
@@ -28,14 +31,18 @@ var pageParams = []Param{
 	{Name: "cursor", Type: "string", Desc: "next from the previous page; omit for the first page"},
 }
 
-// Page returns one page of T matching where, newest first, and the cursor of the next page ("" on
-// the last one). It checks no policy: where scopes the list. limit <= 0 means 50; more than 100
-// means 100.
+// Page returns one page of T, newest first, and the cursor of the next page ("" on the last
+// one). filter (nil = every row) adds conditions with Bun; it checks no policy, so filter scopes
+// the list. limit <= 0 means 50; more than 100 means 100.
+//
+//	todos, next, err := lux.Page[Todo](c, 50, cursor, func(q *bun.SelectQuery) *bun.SelectQuery {
+//		return q.Where("list_ref = ?", ref)
+//	})
 func Page[T any, PT interface {
 	*T
 	Model
-}](c *Ctx, where string, args []any, limit int, cursor string) ([]PT, string, error) {
-	objs, next, err := page(c, schemaOf[T](c.App), where, args, limit, cursor)
+}](c *Ctx, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]PT, string, error) {
+	objs, next, err := page(c, schemaOf[T](c.App), limit, cursor, filter)
 	if err != nil {
 		return nil, "", err
 	}
@@ -44,29 +51,28 @@ func Page[T any, PT interface {
 
 // page is keyset pagination on (created_at, ref) descending, so pages stay stable while rows are
 // added.
-func page(c *Ctx, s *schema, where string, args []any, limit int, cursor string) ([]Model, string, error) {
+func page(c *Ctx, s *schema, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]Model, string, error) {
 	if limit <= 0 {
 		limit = defaultPageLimit
 	}
 	limit = min(limit, maxPageLimit)
-	var conds []string
-	if where != "" {
-		conds = append(conds, "("+where+")")
-	}
+	var at time.Time
+	var after string
 	if cursor != "" {
-		at, ref, ok := decodeCursor(cursor)
-		if !ok {
+		var ok bool
+		if at, after, ok = decodeCursor(cursor); !ok {
 			return nil, "", InvalidField("cursor", "is invalid")
 		}
-		args = append(args[:len(args):len(args)], at, ref)
-		conds = append(conds, fmt.Sprintf("(created_at, ref) < ($%d, $%d)", len(args)-1, len(args)))
 	}
-	sql := ""
-	if len(conds) > 0 {
-		sql = "WHERE " + strings.Join(conds, " AND ") + " "
-	}
-	sql += fmt.Sprintf("ORDER BY created_at DESC, ref DESC LIMIT %d", limit+1)
-	objs, err := query(c.Context(), c.App, c.db(), s, sql, args...)
+	objs, err := selectModels(c.Context(), c.DB(), s, func(q *bun.SelectQuery) *bun.SelectQuery {
+		if filter != nil {
+			q = filter(q)
+		}
+		if after != "" {
+			q = q.Where("(?TableAlias.created_at, ?TableAlias.ref) < (?, ?)", at, after)
+		}
+		return q.OrderExpr("?TableAlias.created_at DESC, ?TableAlias.ref DESC").Limit(int64(limit + 1))
+	})
 	if err != nil {
 		return nil, "", err
 	}

@@ -16,7 +16,12 @@ import (
 	"time"
 
 	"github.com/dux/lux-go/lux/cache"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
 type HandlerFunc func(c *Ctx) error
@@ -27,7 +32,8 @@ type App struct {
 	Exchange func(ctx context.Context, realm, dest, callback string) (Profile, error)
 
 	mux     *http.ServeMux
-	pool    *pgxpool.Pool
+	pool    *pgxpool.Pool // LISTEN and DDL; queries go through db
+	db      *bun.DB
 	cache   *cache.Cache
 	models  []*schema
 	byName  map[string]*schema
@@ -56,28 +62,49 @@ func New(cfg interface{ luxConfig() *Config }) (*App, error) {
 	if c.DB.StatementTimeout > 0 {
 		poolCfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(c.DB.StatementTimeout.Milliseconds(), 10)
 	}
+	return NewWithPoolConfig(c, poolCfg)
+}
+
+// NewWithPoolConfig builds an app from a ready config and pool config, without reading a file.
+// lux creates the pool, so every connection scans timestamptz in UTC.
+func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
+	poolCfg = poolCfg.Copy()
+	next := poolCfg.AfterConnect
+	poolCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
+		if next != nil {
+			return next(ctx, conn)
+		}
+		return nil
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithPool(c, pool), nil
-}
-
-// NewWithPool builds an app from a ready config and pool, without reading a file.
-func NewWithPool(cfg *Config, pool *pgxpool.Pool) *App {
-	return &App{
+	a := &App{
 		Config:   cfg,
 		Exchange: exchangeProfile,
 		mux:      http.NewServeMux(),
 		pool:     pool,
+		db:       bun.NewDB(stdlib.OpenDBFromPool(pool), pgdialect.New()),
 		cache:    cache.New(int64(cfg.Cache.MaxMB) << 20),
 		byName:   map[string]*schema{},
 		byType:   map[reflect.Type]*schema{},
 		actions:  map[string]*action{},
 	}
+	a.db.AddQueryHook(epochHook{a.cache})
+	return a, nil
 }
 
-func (a *App) DB() *pgxpool.Pool { return a.pool }
+// DB is the Bun database for queries outside a request; in a handler use c.DB, which follows
+// lux.Tx.
+func (a *App) DB() *bun.DB { return a.db }
+
+// Close closes the database; Run does it on shutdown.
+func (a *App) Close() {
+	_ = a.db.Close()
+	a.pool.Close()
+}
 
 func (a *App) Cache() *cache.Cache { return a.cache }
 
@@ -249,7 +276,7 @@ func (a *App) Migrate(ctx context.Context) error {
 func (a *App) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	defer a.pool.Close()
+	defer a.Close()
 	if a.Config.DB.Migrate {
 		if err := a.Migrate(ctx); err != nil {
 			return err

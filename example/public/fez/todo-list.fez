@@ -1,8 +1,8 @@
 <info>
   <ul>
-    <li>The list in <code>globalState.list_ref</code>: its todos (<code>todo/in_list</code>, a page at a time), add, edit (<code>todo-form</code> in <code>Dialog</code>), toggle, delete</li>
-    <li>Toggles and edits send the <code>updated_at</code> they read; a 409 conflict reloads the todos</li>
-    <li>Check all, clear done, delete, share, plain-text export and a link that signs in first</li>
+    <li>The list in <code>globalState.list_ref</code> from <code>list/show</code>, whose full export carries its todos; add and toggle; clicking a todo opens <code>todo-form</code> in <code>Dialog</code> (edit, delete), clicking the list name opens <code>list-form</code> (rename, delete)</li>
+    <li>Toggles and edits send the <code>updated_at</code> they read; a 409 conflict reloads</li>
+    <li>Check all, clear done, share, plain-text export and a link that signs in first</li>
   </ul>
 </info>
 
@@ -11,7 +11,6 @@
     init() {
       this.state.list = null
       this.state.todos = []
-      this.state.next = null
     }
 
     onMount() {
@@ -31,17 +30,10 @@
         return
       }
       await act(async () => {
-        this.state.list = await api('list/show', { ref })
-        await this.loadTodos()
+        const list = await api('list/show', { ref })
+        this.state.todos = list.todos
+        this.state.list = list
       })
-    }
-
-    async loadTodos(more) {
-      const params = { list_ref: this.state.list.ref }
-      if (more) params.cursor = this.state.next
-      const page = await api('todo/in_list', params)
-      this.state.todos = more ? this.state.todos.concat(page.items) : page.items
-      this.state.next = page.next
     }
 
     todo(ref) {
@@ -54,22 +46,26 @@
         const updated = await api('todo/update', { ref, updated_at: toISO(todo.updated_at), done })
         Object.assign(todo, updated)
       })
-      if (error) await act(() => this.loadTodos())
+      if (error) await this.load()
     }
 
     async edit(ref) {
       const error = await act(async () => {
-        const saved = await Dialog.open('todo-form', { todo: this.todo(ref) }, { title: 'Edit todo' })
-        if (saved) Object.assign(this.todo(ref), saved)
+        const result = await Dialog.open('todo-form', { todo: this.todo(ref) }, { title: 'Edit todo' })
+        if (result?.deleted) this.state.todos = this.state.todos.filter((t) => t.ref !== ref)
+        else if (result) Object.assign(this.todo(ref), result.saved)
       })
-      if (error) await act(() => this.loadTodos())
+      if (error) await this.load()
     }
 
-    async remove(ref) {
-      await act(async () => {
-        await api('todo/delete', { ref })
-        this.state.todos = this.state.todos.filter((t) => t.ref !== ref)
+    async editList() {
+      const error = await act(async () => {
+        const result = await Dialog.open('list-form', { list: this.state.list, owner: this.owner }, { title: 'Edit list' })
+        if (result?.deleted) this.globalState.list_ref = null
+        else if (result) this.state.list = result.saved
+        if (result) Fez.publish('lists:changed')
       })
+      if (error) await act(() => this.load())
     }
 
     async onSubmit(data) {
@@ -96,7 +92,7 @@
       await act(async () => {
         const changed = await api('list/check_all', { ref: this.state.list.ref })
         Toast.show(changed.length === 1 ? 'Checked 1 todo' : 'Checked ' + changed.length + ' todos')
-        await this.loadTodos()
+        await this.load()
       })
     }
 
@@ -104,16 +100,7 @@
       await act(async () => {
         const { deleted } = await api('list/clear_done', { ref: this.state.list.ref })
         Toast.show(deleted === 1 ? 'Deleted 1 todo' : 'Deleted ' + deleted + ' todos')
-        await this.loadTodos()
-      })
-    }
-
-    async deleteList() {
-      if (!confirm('Delete the list "' + this.state.list.name + '" and all its todos?')) return
-      await act(async () => {
-        await api('list/delete', { ref: this.state.list.ref })
-        this.globalState.list_ref = null
-        Fez.publish('lists:changed')
+        await this.load()
       })
     }
 
@@ -169,6 +156,18 @@
     h1 {
       margin: 0 auto 0 0;
       font-size: 22px;
+
+      button {
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        text-align: left;
+
+        &:hover {
+          color: var(--accent);
+        }
+      }
     }
   }
 
@@ -231,19 +230,6 @@
         color: var(--danger);
       }
     }
-
-    .on-hover {
-      visibility: hidden;
-    }
-
-    &:hover .on-hover {
-      visibility: visible;
-    }
-  }
-
-  .more {
-    width: 100%;
-    margin-top: 8px;
   }
 
   .footer {
@@ -278,7 +264,7 @@
     <div class="empty">Create a list to get started.</div>
   {:else}
     <div class="title">
-      <h1>{state.list.name}</h1>
+      <h1><button type="button" title="Edit list" onclick="fez.editList()">{state.list.name}</button></h1>
       {#if globalState.debug}
         <button class="dbg" title="Show this list's exports" onclick="Debug.open('list', '{state.list.ref}')">\{ \}</button>
       {/if}
@@ -305,21 +291,13 @@
           {#if globalState.debug}
             <button class="dbg" title="Show this todo's exports" onclick="Debug.open('todo', '{todo.ref}')">\{ \}</button>
           {/if}
-          <button class="link on-hover" onclick="fez.edit('{todo.ref}')">Edit</button>
-          <button class="link danger on-hover" onclick="fez.remove('{todo.ref}')">Delete</button>
         </li>
       {/each}
     </ul>
-    {#if state.next}
-      <button class="link more" onclick="fez.loadTodos(true)">Load more</button>
-    {/if}
     <div class="footer">
       <span class="count">{left}</span>
       <button class="link" onclick="fez.checkAll()">Check all</button>
       <button class="link" onclick="fez.clearDone()">Clear done</button>
-      {#if owner}
-        <button class="link danger" onclick="fez.deleteList()">Delete list</button>
-      {/if}
     </div>
     <form class="share">
       <label>Share with someone who has signed in before</label>

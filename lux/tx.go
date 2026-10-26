@@ -1,21 +1,11 @@
 package lux
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/uptrace/bun"
 )
 
-// dbConn is what lux queries run on: the pool, or the transaction of a lux.Tx.
-type dbConn interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
-
 type txState struct {
-	tx      pgx.Tx
+	tx      bun.Tx
 	changes *[]change // shared with nested transactions; the outermost one applies them
 }
 
@@ -25,14 +15,18 @@ type change struct {
 	obj       Model // nil when the write had no object in memory
 }
 
-func (c *Ctx) db() dbConn {
+// DB is what queries on c run on: the transaction inside lux.Tx, else the app's database.
+//
+//	var todos []*Todo
+//	err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", ref).Scan(c.Context())
+func (c *Ctx) DB() bun.IDB {
 	if c.tx != nil {
 		return c.tx.tx
 	}
-	return c.App.pool
+	return c.App.db
 }
 
-// Tx runs fn in one transaction: Find, Select, Create, Update and Delete on the c given to fn all
+// Tx runs fn in one transaction: c.DB(), Find, Create, Update and Delete on the c given to fn all
 // use it. fn returning an error or panicking rolls it back. A Tx inside a Tx is a savepoint.
 //
 //	err := lux.Tx(c, func(c *lux.Ctx) error {
@@ -43,7 +37,7 @@ func (c *Ctx) db() dbConn {
 //	})
 func Tx(c *Ctx, fn func(c *Ctx) error) error {
 	ctx := c.Context()
-	tx, err := c.db().Begin(ctx)
+	tx, err := c.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -58,7 +52,7 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 	committed := false
 	defer func() {
 		if !committed {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
+			_ = tx.Rollback()
 		}
 		if !outermost {
 			return
@@ -80,7 +74,7 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 	if err := fn(&inner); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	committed = true

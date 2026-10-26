@@ -54,16 +54,11 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 	}
 }
 
-func exportKey(name, ref string, full bool) string {
-	if full {
-		return "export/" + name + "/" + ref + "/full"
-	}
-	return "export/" + name + "/" + ref + "/small"
-}
+func exportKey(name, ref string) string { return "export/" + name + "/" + ref }
 
 func rowKey(name, ref string) string { return "row/" + name + "/" + ref }
 
-// dropCached forgets everything cached for one object: its exports and its row.
+// dropCached forgets everything cached for one object: its lux.Cached entry and its row.
 func (a *App) dropCached(name, ref string) {
-	a.cache.Delete(exportKey(name, ref, false), exportKey(name, ref, true), rowKey(name, ref))
+	a.cache.Delete(exportKey(name, ref), rowKey(name, ref))
 }

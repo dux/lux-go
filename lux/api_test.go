@@ -202,7 +202,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestOnlyLimitsGeneratedActions(t *testing.T) {
-	app := newApp(t, nil, func(a *App) { Register[itemV1](a, "item", "items", Only("show")) })
+	app := newApp(t, nil, func(a *App) { Register[itemV1](a, "item", Only("show")) })
 	createUser(t, app, "ann@example.com", "Ann")
 	if status, body := call(t, app, "ann@example.com", "item/create", `{"title":"x"}`); status != 404 || errorOf(t, body)["code"] != "unknown_action" {
 		t.Errorf("item/create = %d %s", status, body)
@@ -211,17 +211,18 @@ func TestOnlyLimitsGeneratedActions(t *testing.T) {
 		t.Errorf("item/show = %d %s", status, body)
 	}
 
+	fresh := openApp(t, app.Config, app.pool.Config())
 	defer func() {
 		if p := recover(); p != "lux: item2/list needs a Scope method on itemV2" {
 			t.Errorf("panic = %v", p)
 		}
 	}()
-	Register[itemV2](NewWithPool(app.Config, app.DB()), "item2", "items2", Only("list"))
+	Register[itemV2](fresh, "item2", Only("list"))
 }
 
 // In update, null clears a pointer field; on any other field it still means "leave it as is".
 func TestUpdateNullClearsNullableFields(t *testing.T) {
-	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item", "items") })
+	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item") })
 	createUser(t, app, "ann@example.com", "Ann")
 	note := "keep me?"
 	item := &itemV2{Title: "a", Count: 3, Note: &note}

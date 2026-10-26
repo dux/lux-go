@@ -15,7 +15,7 @@ import (
 const defaultURL = "postgres:///lux_go_test?host=/tmp"
 
 // Config returns a pool config bound to a fresh schema t_<hex>, dropped on test cleanup.
-// Callers may adjust it (for example set a tracer) before calling Open.
+// Callers may adjust it (for example set a tracer) before lux builds the pool from it.
 func Config(t *testing.T) *pgxpool.Config {
 	t.Helper()
 	url := os.Getenv("LUX_TEST_DB")
@@ -53,25 +53,4 @@ func Config(t *testing.T) *pgxpool.Config {
 	})
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	return cfg
-}
-
-// Open builds a pool from cfg and closes it on test cleanup (before the schema is dropped).
-func Open(t *testing.T, cfg *pgxpool.Config) *pgxpool.Pool {
-	t.Helper()
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("testdb: pool: %v (run: make testdb)", err)
-	}
-	if err := pool.Ping(context.Background()); err != nil {
-		pool.Close()
-		t.Fatalf("testdb: ping: %v (run: make testdb)", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
-// Pool returns a pool whose search_path is a fresh schema.
-func Pool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	return Open(t, Config(t))
 }

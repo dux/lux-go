@@ -131,7 +131,8 @@ func TestAuthCallback(t *testing.T) {
 		t.Errorf("exchange = %v", exchanged)
 	}
 	sess := cookieNamed(res, "lux_session")
-	users, err := Select[User](system(app), "WHERE email = $1", "ann@example.com")
+	var users []*User
+	err := app.DB().NewSelect().Model(&users).Where("email = ?", "ann@example.com").Scan(context.Background())
 	if err != nil || len(users) != 1 || users[0].Name != "Ann" || users[0].Avatar != "https://img/ann.png" {
 		t.Fatalf("user = %+v, %v", users, err)
 	}
@@ -147,8 +148,8 @@ func TestAuthCallback(t *testing.T) {
 	if res := authDo(app, authRequest("/authcog?callback=hash2&state="+url.QueryEscape(state2), host, []*http.Cookie{cookie})); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("second challenge: %d, want 303", res.StatusCode)
 	}
-	if n, _ := Select[User](system(app), ""); len(n) != 1 {
-		t.Errorf("users after second sign-in = %d, want 1", len(n))
+	if n, _ := app.DB().NewSelect().Model((*User)(nil)).Count(context.Background()); n != 1 {
+		t.Errorf("users after second sign-in = %d, want 1", n)
 	}
 
 	// a challenge started on one host cannot finish on another
@@ -259,7 +260,7 @@ func TestSessionUserFromCache(t *testing.T) {
 }
 
 func TestCachedRowRoundTrip(t *testing.T) {
-	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item", "items") })
+	app := newApp(t, nil, func(a *App) { Register[itemV2](a, "item") })
 	note := "a <note> & more"
 	in := &itemV2{Title: "t", Count: 42, Tags: []string{"x", "y"}, Note: &note}
 	empty := &itemV2{Title: "empty"}

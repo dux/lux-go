@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/uptrace/bun"
 )
 
 // Profile is what AuthCog returns for a signed-in user.
@@ -55,7 +56,7 @@ const (
 // T needs an email column and a readonly integer session_version column; changing
 // session_version (c.LogoutAll does) logs the user out on every device.
 //
-//	SessionVersion int `db:"session_version" lux:"readonly"`
+//	SessionVersion int `bun:"session_version" lux:"readonly"`
 func UseUsers[T any, PT interface {
 	*T
 	Model
@@ -67,7 +68,7 @@ func UseUsers[T any, PT interface {
 	}
 	version, ok := s.byColumn["session_version"]
 	if !ok || !version.readonly || !contains([]string{"bigint", "integer"}, version.sqlType) || !version.notNull {
-		panic(fmt.Sprintf(`lux: UseUsers: %s needs a readonly integer session_version field: SessionVersion int `+"`"+`db:"session_version" lux:"readonly"`+"`", s.typ.Name()))
+		panic(fmt.Sprintf(`lux: UseUsers: %s needs a readonly integer session_version field: SessionVersion int `+"`"+`bun:"session_version" lux:"readonly"`+"`", s.typ.Name()))
 	}
 	app.users = &userSource{s: s, version: version, fromProfile: func(c *Ctx, p Profile) (Model, error) {
 		u, err := fromProfile(c, p)
@@ -143,8 +144,12 @@ func (c *Ctx) LogoutAll() error {
 	ref := c.userRef
 	// updated_at moves too, so an Update holding the old row fails instead of restoring the old
 	// version
-	sql := fmt.Sprintf("UPDATE %s SET session_version = session_version + 1, updated_at = $2 WHERE ref = $1", pgx.Identifier{us.s.table}.Sanitize())
-	if err := c.write(us.s, ref, sql, []any{ref, now()}, false); err != nil {
+	_, err := c.write(us.s, ref, nil, Update, false, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
+		return tx.NewUpdate().Table(us.s.table).
+			Set("session_version = session_version + 1").Set("updated_at = ?", now()).
+			Where("ref = ?", ref).Exec(ctx)
+	})
+	if err != nil {
 		return err
 	}
 	c.changed(us.s.name, ref, nil)
@@ -272,7 +277,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 }
 
 func (a *App) lookupUser(ctx context.Context, who string) (Model, error) {
-	return loadOne(ctx, a, a.pool, a.users.s, "lower(email) = lower($1) OR ref = $1", who)
+	return loadOne(ctx, a.db, a.users.s, "lower(email) = lower(?) OR ref = ?", who, who)
 }
 
 func isLoopback(remoteAddr string) bool {
@@ -501,7 +506,7 @@ func (a *App) registerAuthActions() {
 			if u == nil {
 				return nil, nil
 			}
-			return c.ExportFull(u), nil
+			return u.Export(c, true)
 		},
 	})
 	a.addAction(&action{

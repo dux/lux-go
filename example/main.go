@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/dux/lux-go/lux"
-	"github.com/jackc/pgx/v5"
+	"github.com/uptrace/bun"
 )
 
 // AppConfig adds the app's own keys to the lux config (config/config.yaml).
@@ -29,23 +29,61 @@ type AppConfig struct {
 var cfg AppConfig
 
 type User struct {
+	bun.BaseModel `bun:"table:users"`
 	lux.Record
-	Name           string `db:"name" lux:"max=100" doc:"display name"`
-	Email          string `db:"email" lux:"required,email,unique,readonly"`
-	Avatar         string `db:"avatar" doc:"avatar image URL"`
-	Provider       string `db:"provider" lux:"readonly"` // google, github, ... as AuthCog reports it
-	SessionVersion int    `db:"session_version" lux:"readonly"`
+	Name           string `bun:"name" lux:"max=100" doc:"display name"`
+	Email          string `bun:"email" lux:"required,email,unique,readonly"`
+	Avatar         string `bun:"avatar" doc:"avatar image URL"`
+	Provider       string `bun:"provider" lux:"readonly"` // google, github, ... as AuthCog reports it
+	SessionVersion int    `bun:"session_version" lux:"readonly"`
 }
 
-func (u *User) Export(e *lux.Export) {
-	e.Set("name", u.Name)
-	e.Set("email", u.Email)
-	e.Set("avatar", u.Avatar)
-	if e.Full {
-		e.Set("provider", u.Provider)
-		e.Set("created_at", u.CreatedAt.Unix())
-		e.Set("updated_at", u.UpdatedAt.Unix())
+// UserJSON is a user's small export, also how lists and todos nest users.
+type UserJSON struct {
+	Ref    string `json:"ref"`
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Avatar string `json:"avatar"`
+}
+
+type UserFullJSON struct {
+	UserJSON
+	Provider  string `json:"provider"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func (u *User) small() UserJSON {
+	return UserJSON{Ref: u.Ref, Name: u.Name, Email: u.Email, Avatar: u.Avatar}
+}
+
+func (u *User) Export(c *lux.Ctx, full bool) (any, error) {
+	if !full {
+		return u.small(), nil
 	}
+	return UserFullJSON{UserJSON: u.small(), Provider: u.Provider, CreatedAt: u.CreatedAt.Unix(), UpdatedAt: u.UpdatedAt.Unix()}, nil
+}
+
+// people loads users by ref as their small exports (lux.Load: row cache, one query for the
+// misses); users that are gone are missing from the map.
+func people(c *lux.Ctx, refs ...string) (map[string]UserJSON, error) {
+	users, err := lux.Load[User](c, refs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]UserJSON, len(users))
+	for ref, u := range users {
+		out[ref] = u.small()
+	}
+	return out, nil
+}
+
+// person is ref's small export, nil (JSON null) when the user is gone.
+func person(users map[string]UserJSON, ref string) *UserJSON {
+	if u, ok := users[ref]; ok {
+		return &u
+	}
+	return nil
 }
 
 func (u *User) Can(c *lux.Ctx, a lux.Action) error {
@@ -61,19 +99,68 @@ func (u *User) Can(c *lux.Ctx, a lux.Action) error {
 }
 
 type List struct {
+	bun.BaseModel `bun:"table:lists"`
 	lux.Record
-	Name       string   `db:"name" lux:"required,min=2,max=80" doc:"list name"`
-	MemberRefs []string `db:"member_refs" lux:"index" doc:"refs of the users the list is shared with"`
+	Name       string   `bun:"name" lux:"required,min=2,max=80" doc:"list name"`
+	MemberRefs []string `bun:"member_refs,array" lux:"index" doc:"refs of the users the list is shared with"`
 }
 
-func (l *List) Export(e *lux.Export) {
-	e.Set("name", l.Name)
-	lux.Ref[User](e, "owner", l.CreatorRef)
-	lux.Refs[User](e, "members", l.MemberRefs)
-	if e.Full {
-		e.Set("created_at", l.CreatedAt.Unix())
-		e.Set("updated_at", l.UpdatedAt.Unix())
+type ListJSON struct {
+	Ref     string     `json:"ref"`
+	Name    string     `json:"name"`
+	Owner   *UserJSON  `json:"owner"`
+	Members []UserJSON `json:"members"`
+}
+
+type ListFullJSON struct {
+	ListJSON
+	CreatedAt int64      `json:"created_at"`
+	UpdatedAt int64      `json:"updated_at"`
+	Todos     []TodoJSON `json:"todos"`
+}
+
+func (l *List) small(users map[string]UserJSON) ListJSON {
+	out := ListJSON{Ref: l.Ref, Name: l.Name, Owner: person(users, l.CreatorRef), Members: []UserJSON{}}
+	for _, ref := range l.MemberRefs {
+		if u, ok := users[ref]; ok {
+			out.Members = append(out.Members, u)
+		}
 	}
+	return out
+}
+
+// Export: the full export carries every todo, newest first. The todo rows are cached with
+// lux.Cached (Todo.Invalidates drops them on every todo write); the people are attached on every
+// call from the row cache, so a renamed user shows at once.
+func (l *List) Export(c *lux.Ctx, full bool) (any, error) {
+	refs := append([]string{l.CreatorRef}, l.MemberRefs...)
+	if !full {
+		users, err := people(c, refs...)
+		if err != nil {
+			return nil, err
+		}
+		return l.small(users), nil
+	}
+	todos, err := lux.Cached(c, l, func(ctx context.Context) ([]*Todo, error) {
+		var todos []*Todo
+		err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", l.Ref).OrderExpr("created_at DESC, ref DESC").Scan(ctx)
+		return todos, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range todos {
+		refs = append(refs, t.CreatorRef)
+	}
+	users, err := people(c, refs...)
+	if err != nil {
+		return nil, err
+	}
+	out := ListFullJSON{ListJSON: l.small(users), CreatedAt: l.CreatedAt.Unix(), UpdatedAt: l.UpdatedAt.Unix(), Todos: make([]TodoJSON, 0, len(todos))}
+	for _, t := range todos {
+		out.Todos = append(out.Todos, t.small(users))
+	}
+	return out, nil
 }
 
 func (l *List) Can(c *lux.Ctx, a lux.Action) error {
@@ -92,36 +179,60 @@ func (l *List) Can(c *lux.Ctx, a lux.Action) error {
 }
 
 // Scope turns on the generated list/list: lists I own or that are shared with me.
-func (*List) Scope(c *lux.Ctx) (string, []any) {
-	return "creator_ref = $1 OR $1 = ANY(member_refs)", []any{c.UserRef()}
+func (*List) Scope(c *lux.Ctx, q *bun.SelectQuery) *bun.SelectQuery {
+	return q.Where("creator_ref = ? OR ? = ANY(member_refs)", c.UserRef(), c.UserRef())
 }
 
 type Todo struct {
+	bun.BaseModel `bun:"table:todos"`
 	lux.Record
-	ListRef string     `db:"list_ref" lux:"required,index" doc:"ref of the list"`
-	Title   string     `db:"title" lux:"required,max=200" doc:"what to do"`
-	Done    bool       `db:"done" doc:"checked off"`
-	DueAt   *time.Time `db:"due_at" doc:"due date as an RFC 3339 time, or null for none"`
+	ListRef string     `bun:"list_ref" lux:"required,index" doc:"ref of the list"`
+	Title   string     `bun:"title" lux:"required,max=200" doc:"what to do"`
+	Done    bool       `bun:"done" doc:"checked off"`
+	DueAt   *time.Time `bun:"due_at" doc:"due date as an RFC 3339 time, or null for none"`
 }
 
-func (t *Todo) Export(e *lux.Export) {
-	e.Set("title", t.Title)
-	e.Set("done", t.Done)
-	e.Set("due_at", unix(t.DueAt))
-	e.Set("list_ref", t.ListRef)
-	e.Set("updated_at", t.UpdatedAt.Unix())
-	lux.Ref[User](e, "creator", t.CreatorRef)
-	if e.Full {
-		e.Set("created_at", t.CreatedAt.Unix())
-	}
+type TodoJSON struct {
+	Ref       string    `json:"ref"`
+	Title     string    `json:"title"`
+	Done      bool      `json:"done"`
+	DueAt     *int64    `json:"due_at"`
+	ListRef   string    `json:"list_ref"`
+	UpdatedAt int64     `json:"updated_at"`
+	Creator   *UserJSON `json:"creator"`
 }
+
+type TodoFullJSON struct {
+	TodoJSON
+	CreatedAt int64 `json:"created_at"`
+}
+
+func (t *Todo) small(users map[string]UserJSON) TodoJSON {
+	return TodoJSON{Ref: t.Ref, Title: t.Title, Done: t.Done, DueAt: unix(t.DueAt), ListRef: t.ListRef, UpdatedAt: t.UpdatedAt.Unix(), Creator: person(users, t.CreatorRef)}
+}
+
+func (t *Todo) Export(c *lux.Ctx, full bool) (any, error) {
+	users, err := people(c, t.CreatorRef)
+	if err != nil {
+		return nil, err
+	}
+	if !full {
+		return t.small(users), nil
+	}
+	return TodoFullJSON{TodoJSON: t.small(users), CreatedAt: t.CreatedAt.Unix()}, nil
+}
+
+// Invalidates makes Todo a lux.Invalidator: a list caches its todo rows (List.Export), so every
+// todo create, update and delete drops that list's entry.
+func (t *Todo) Invalidates() []lux.Key { return []lux.Key{lux.KeyOf[List](t.ListRef)} }
 
 // unix is t as Unix seconds, nil when unset. Exports send times as Unix seconds; the UI converts.
-func unix(t *time.Time) any {
+func unix(t *time.Time) *int64 {
 	if t == nil {
 		return nil
 	}
-	return t.Unix()
+	s := t.Unix()
+	return &s
 }
 
 // Can lets anyone who can read the list do anything with its todos.
@@ -136,12 +247,13 @@ func (t *Todo) Validate(c *lux.Ctx) error {
 	if limit <= 0 {
 		return nil
 	}
-	var n int
-	err := c.App.DB().QueryRow(c.Context(), "SELECT count(*) FROM todos WHERE list_ref = $1 AND ref <> $2", t.ListRef, t.Ref).Scan(&n)
+	n, err := c.DB().NewSelect().Model((*Todo)(nil)).
+		Where("list_ref = ?", t.ListRef).Where("ref <> ?", t.Ref).
+		Count(c.Context())
 	if err != nil {
 		return err
 	}
-	if n >= limit {
+	if n >= int64(limit) {
 		return lux.InvalidField("list_ref", fmt.Sprintf("list is full (max %d todos)", limit))
 	}
 	return nil
@@ -169,12 +281,6 @@ func signIn(c *lux.Ctx, p lux.Profile) (*User, error) {
 	return u, c.Update(u)
 }
 
-type todosParams struct {
-	ListRef string `json:"list_ref" lux:"required" doc:"ref of the list"`
-	Limit   int    `json:"limit" doc:"page size, 1 to 100 (default 50)"`
-	Cursor  string `json:"cursor" doc:"next from the previous page"`
-}
-
 type refParams struct {
 	Ref string `json:"ref" lux:"required" doc:"ref of the list"`
 }
@@ -198,7 +304,15 @@ func debugExport[T any, PT interface {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]lux.Exported{"small": c.Export(obj), "full": c.ExportFull(obj)}, nil
+	small, err := obj.Export(c, false)
+	if err != nil {
+		return nil, err
+	}
+	full, err := obj.Export(c, true)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"small": small, "full": full}, nil
 }
 
 func main() {
@@ -213,10 +327,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	lux.Register[User](app, "user", "users", lux.Only("show", "update"))
+	lux.Register[User](app, "user", lux.Only("show", "update"))
 	// list/delete is custom below: it deletes the todos too
-	lux.Register[List](app, "list", "lists", lux.Only("show", "create", "update", "list"))
-	lux.Register[Todo](app, "todo", "todos", lux.Only("show", "create", "update", "delete"))
+	lux.Register[List](app, "list", lux.Only("show", "create", "update", "list"))
+	lux.Register[Todo](app, "todo", lux.Only("show", "create", "update", "delete"))
 	lux.UseUsers[User](app, signIn)
 
 	registerActions(app)
@@ -248,20 +362,13 @@ func registerActions(app *lux.App) {
 	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, and the current user (small export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
 		info := map[string]any{"name": c.Var["app_name"], "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "user": nil}
 		if u := lux.CurrentUser[User](c); u != nil {
-			info["user"] = c.Export(u)
+			small, err := u.Export(c, false)
+			if err != nil {
+				return nil, err
+			}
+			info["user"] = small
 		}
 		return info, nil
-	})
-
-	lux.API(app, lux.Spec{Name: "todo/in_list", Summary: "Todos of one list, newest first (small exports), one page at a time."}, func(c *lux.Ctx, p todosParams) (any, error) {
-		if _, err := lux.Find[List](c, p.ListRef); err != nil {
-			return nil, err
-		}
-		todos, next, err := lux.Page[Todo](c, "list_ref = $1", []any{p.ListRef}, p.Limit, p.Cursor)
-		if err != nil {
-			return nil, err
-		}
-		return lux.ExportPage(c, todos, next, false), nil
 	})
 
 	lux.API(app, lux.Spec{Name: "list/check_all", Summary: "Checks off every open todo of a list with one SQL update; returns the changed todos (small exports)."}, func(c *lux.Ctx, p refParams) (any, error) {
@@ -272,25 +379,26 @@ func registerActions(app *lux.App) {
 		if err := lux.Authorize(c, list, lux.Update); err != nil {
 			return nil, err
 		}
-		// raw SQL skips lux, so the changed todos are invalidated by hand
-		rows, err := c.App.DB().Query(c.Context(), "UPDATE todos SET done = true, updated_at = now() WHERE list_ref = $1 AND NOT done RETURNING ref", list.Ref)
+		var refs []string
+		_, err = c.DB().NewUpdate().Model((*Todo)(nil)).
+			Set("done = true").Set("updated_at = now()").
+			Where("list_ref = ?", list.Ref).Where("NOT done").
+			Returning("ref").Exec(c.Context(), &refs)
 		if err != nil {
 			return nil, err
 		}
-		refs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
+		// a bulk Bun update skips lux: drop the list's cached todos by hand
+		if err := lux.Invalidate[List](c.App, list.Ref); err != nil {
 			return nil, err
 		}
-		for _, ref := range refs {
-			if err := lux.Invalidate[Todo](c.App, ref); err != nil {
+		todos := []*Todo{}
+		if len(refs) > 0 {
+			err = c.DB().NewSelect().Model(&todos).Where("ref IN (?)", bun.In(refs)).Order("created_at DESC").Scan(c.Context())
+			if err != nil {
 				return nil, err
 			}
 		}
-		todos, err := lux.Select[Todo](c, "WHERE ref = ANY($1) ORDER BY created_at DESC", refs)
-		if err != nil {
-			return nil, err
-		}
-		return lux.ExportList(c, todos, false), nil
+		return lux.ExportList(c, todos, false)
 	})
 
 	lux.API(app, lux.Spec{Name: "list/clear_done", Summary: "Deletes the done todos of a list in one transaction; returns how many."}, func(c *lux.Ctx, p refParams) (any, error) {
@@ -303,7 +411,8 @@ func registerActions(app *lux.App) {
 			if err := lux.Authorize(c, list, lux.Update); err != nil {
 				return err
 			}
-			done, err := lux.Select[Todo](c, "WHERE list_ref = $1 AND done", list.Ref)
+			var done []*Todo
+			err = c.DB().NewSelect().Model(&done).Where("list_ref = ?", list.Ref).Where("done").Scan(c.Context())
 			if err != nil {
 				return err
 			}
@@ -327,8 +436,8 @@ func registerActions(app *lux.App) {
 			if err := lux.Authorize(c, list, lux.Delete); err != nil {
 				return err
 			}
-			todos, err := lux.Select[Todo](c, "WHERE list_ref = $1", list.Ref)
-			if err != nil {
+			var todos []*Todo
+			if err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", list.Ref).Scan(c.Context()); err != nil {
 				return err
 			}
 			for _, t := range todos {
@@ -358,7 +467,7 @@ func registerActions(app *lux.App) {
 				return nil, err
 			}
 		}
-		return c.ExportFull(list), nil
+		return list.Export(c, true)
 	})
 }
 
@@ -397,8 +506,8 @@ func registerRoutes(app *lux.App) {
 		if err != nil {
 			return err
 		}
-		todos, err := lux.Select[Todo](c, "WHERE list_ref = $1 ORDER BY created_at", list.Ref)
-		if err != nil {
+		var todos []*Todo
+		if err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", list.Ref).Order("created_at").Scan(c.Context()); err != nil {
 			return err
 		}
 		var b strings.Builder
@@ -431,7 +540,8 @@ func registerRoutes(app *lux.App) {
 	})
 }
 
-// seed creates the dev user and a first list, so `?uref=dev@example.com` opens a working app.
+// seed creates the dev user with two lists, one shared with a second user, so
+// `?uref=dev@example.com` opens a working app. It does nothing once the dev user has a list.
 func seed(app *lux.App) error {
 	ctx := context.Background()
 	if err := app.Migrate(ctx); err != nil {
@@ -442,25 +552,43 @@ func seed(app *lux.App) error {
 	if err != nil {
 		return err
 	}
-	lists, err := lux.Select[List](sys, "WHERE creator_ref = $1 LIMIT 1", dev.Ref)
-	if err != nil || len(lists) > 0 {
+	started, err := sys.DB().NewSelect().Model((*List)(nil)).Where("creator_ref = ?", dev.Ref).Exists(ctx)
+	if err != nil || started {
 		return err
 	}
-	due := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 2)
-	return lux.Tx(lux.AsUser(app.NewCtx(ctx), dev), func(c *lux.Ctx) error {
-		list := &List{Name: "Getting started"}
-		if err := c.Create(list); err != nil {
-			return err
-		}
-		// newest first on screen, so the last one created shows on top
-		for _, todo := range []Todo{
+	ana, err := signIn(sys, lux.Profile{Email: "ana@example.com", Name: "Ana Friend", Provider: "dev"})
+	if err != nil {
+		return err
+	}
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	soon, overdue := day.AddDate(0, 0, 2), day.AddDate(0, 0, -1)
+	lists := []struct {
+		list  List
+		todos []Todo
+	}{
+		{List{Name: "Getting started"}, []Todo{
 			{Title: "Turn on Debug and open { } on any object"},
 			{Title: "Check this one off", Done: true},
-			{Title: "Read the API guide at /api", DueAt: &due},
-		} {
-			todo.ListRef = list.Ref
-			if err := c.Create(&todo); err != nil {
+			{Title: "Read the API guide at /api", DueAt: &soon},
+		}},
+		{List{Name: "Groceries", MemberRefs: []string{ana.Ref}}, []Todo{
+			{Title: "Milk", Done: true},
+			{Title: "Coffee beans"},
+			{Title: "Bread for the weekend", DueAt: &overdue},
+		}},
+	}
+	return lux.Tx(lux.AsUser(app.NewCtx(ctx), dev), func(c *lux.Ctx) error {
+		for _, l := range lists {
+			list := l.list
+			if err := c.Create(&list); err != nil {
 				return err
+			}
+			// newest first on screen, so the last one created shows on top
+			for _, todo := range l.todos {
+				todo.ListRef = list.Ref
+				if err := c.Create(&todo); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

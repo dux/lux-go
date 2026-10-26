@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -8,25 +9,44 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	bunschema "github.com/uptrace/bun/schema"
 )
 
-// Record is embedded by every model, so every object has a ref.
+// Record is embedded by every model, so every object has a ref. Columns are Bun's: the model
+// names its table with bun.BaseModel and its columns with bun tags.
+//
+//	type Todo struct {
+//		bun.BaseModel `bun:"table:todos"`
+//		lux.Record
+//		Title string   `bun:"title" lux:"required,max=200"`
+//		Tags  []string `bun:"tags,array"`
+//	}
 type Record struct {
-	Ref        string    `db:"ref"`
-	CreatedAt  time.Time `db:"created_at"`
-	UpdatedAt  time.Time `db:"updated_at"`
-	CreatorRef string    `db:"creator_ref"`
+	Ref        string    `bun:"ref,pk"`
+	CreatedAt  time.Time `bun:"created_at"`
+	UpdatedAt  time.Time `bun:"updated_at"`
+	CreatorRef string    `bun:"creator_ref"`
 
 	epoch uint64 // cache token taken before this object was read; see cache.Epoch
 }
 
 func (r *Record) record() *Record { return r }
 
+// AfterScanRow is Bun's per-row hook: it stamps the cache token lux took before the query, so
+// an export built from a row read before a concurrent update is never cached.
+func (r *Record) AfterScanRow(ctx context.Context) error {
+	if epoch, ok := ctx.Value(epochKey{}).(uint64); ok {
+		r.epoch = epoch
+	}
+	return nil
+}
+
 // Model is a struct that embeds lux.Record, exports itself and has a policy.
 type Model interface {
 	record() *Record
-	Export(e *Export)
+	// Export is the object as JSON-encodable Go data: the small export (lists, nesting) when
+	// full is false, else the full one (show, create, update). Wrap costly parts in lux.Cached.
+	Export(c *Ctx, full bool) (any, error)
 	Can(c *Ctx, a Action) error
 }
 
@@ -38,9 +58,8 @@ type Validator interface {
 type schema struct {
 	name, table string
 	typ         reflect.Type
-	fields      []field // Record fields first
+	fields      []field // in Bun's order: ref first
 	byColumn    map[string]*field
-	columns     string // quoted, comma separated, in field order
 }
 
 type field struct {
@@ -89,14 +108,15 @@ func Only(actions ...string) RegisterOption {
 	}
 }
 
-// Register adds model T, stored in table, named name in the API. It generates name/show,
-// create, update and delete, plus name/list when the model has a Scope method.
+// Register adds model T, named name in the API; its table is Bun's (bun.BaseModel tag). It
+// generates name/show, create, update and delete, plus name/list when the model has a Scope
+// method.
 //
-//	lux.Register[Project](app, "project", "projects")
+//	lux.Register[Project](app, "project")
 func Register[T any, PT interface {
 	*T
 	Model
-}](app *App, name, table string, opts ...RegisterOption) {
+}](app *App, name string, opts ...RegisterOption) {
 	app.mustNotStart()
 	if !modelName.MatchString(name) {
 		panic(fmt.Sprintf("lux: model name %q must match %s", name, modelName))
@@ -104,67 +124,46 @@ func Register[T any, PT interface {
 	if _, dup := app.byName[name]; dup {
 		panic(fmt.Sprintf("lux: model %q already registered", name))
 	}
-	for _, s := range app.models {
-		if s.table == table {
-			panic(fmt.Sprintf("lux: table %q already registered for model %q", table, s.name))
-		}
-	}
 	typ := reflect.TypeFor[T]()
 	if _, dup := app.byType[typ]; dup {
 		panic(fmt.Sprintf("lux: type %s already registered", typ.Name()))
+	}
+	s := buildSchema(app.db.Table(typ), name)
+	for _, other := range app.models {
+		if other.table == s.table {
+			panic(fmt.Sprintf("lux: table %q already registered for model %q", s.table, other.name))
+		}
 	}
 	var o registerOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
-	s := buildSchema(typ, name, table)
 	app.models = append(app.models, s)
 	app.byName[name] = s
 	app.byType[typ] = s
 	registerCRUD(app, s, o)
 }
 
-func buildSchema(typ reflect.Type, name, table string) *schema {
-	s := &schema{name: name, table: table, typ: typ, byColumn: map[string]*field{}}
-	recordType := reflect.TypeFor[Record]()
-	var own []field
+func buildSchema(t *bunschema.Table, name string) *schema {
+	typ := t.Type
+	s := &schema{name: name, table: t.Name, typ: typ, byColumn: map[string]*field{}}
+	recordAt := -1
 	for i := range typ.NumField() {
-		sf := typ.Field(i)
-		if sf.Anonymous && sf.Type == recordType {
-			for j := range recordType.NumField() {
-				rf := recordType.Field(j)
-				if !rf.IsExported() {
-					continue
-				}
-				f := newField(typ.Name(), rf, []int{i, j})
-				f.record = true
-				s.fields = append(s.fields, f)
-			}
-			continue
+		if sf := typ.Field(i); sf.Anonymous && sf.Type == reflect.TypeFor[Record]() {
+			recordAt = i
 		}
-		if !sf.IsExported() {
-			continue
-		}
-		tag := sf.Tag.Get("db")
-		if tag == "-" {
-			continue
-		}
-		if tag == "" {
-			panic(fmt.Sprintf("lux: %s.%s needs a db tag", typ.Name(), sf.Name))
-		}
-		own = append(own, newField(typ.Name(), sf, []int{i}))
 	}
-	s.fields = append(s.fields, own...)
-	cols := make([]string, len(s.fields))
+	if recordAt < 0 {
+		panic(fmt.Sprintf("lux: %s must embed lux.Record", typ.Name()))
+	}
+	for _, bf := range t.Fields {
+		f := newField(typ.Name(), bf)
+		f.record = len(bf.Index) > 1 && bf.Index[0] == recordAt
+		s.fields = append(s.fields, f)
+	}
 	for i := range s.fields {
-		f := &s.fields[i]
-		if _, dup := s.byColumn[f.column]; dup {
-			panic(fmt.Sprintf("lux: %s.%s: column %q used twice", typ.Name(), f.name, f.column))
-		}
-		s.byColumn[f.column] = f
-		cols[i] = pgx.Identifier{f.column}.Sanitize()
+		s.byColumn[s.fields[i].column] = &s.fields[i]
 	}
-	s.columns = strings.Join(cols, ", ")
 	return s
 }
 
@@ -180,8 +179,9 @@ var sqlTypes = map[reflect.Type][2]string{ // Go type -> SQL type, NOT NULL defa
 	reflect.TypeFor[map[string]any](): {"jsonb", "'{}'"},
 }
 
-func newField(model string, sf reflect.StructField, index []int) field {
-	f := field{name: sf.Name, column: sf.Tag.Get("db"), index: index, goType: sf.Type, doc: sf.Tag.Get("doc")}
+func newField(model string, bf *bunschema.Field) field {
+	sf := bf.StructField
+	f := field{name: bf.GoName, column: bf.Name, index: bf.Index, goType: sf.Type, doc: sf.Tag.Get("doc")}
 	base := sf.Type
 	if base.Kind() == reflect.Pointer {
 		base = base.Elem()
@@ -191,6 +191,9 @@ func newField(model string, sf reflect.StructField, index []int) field {
 	sql, ok := sqlTypes[base]
 	if !ok {
 		panic(fmt.Sprintf("lux: %s.%s: unsupported type %s", model, sf.Name, sf.Type))
+	}
+	if base == reflect.TypeFor[[]string]() && !bf.Tag.HasOption("array") {
+		panic(fmt.Sprintf("lux: %s.%s: a []string column needs bun:\"%s,array\"", model, sf.Name, bf.Name))
 	}
 	f.sqlType = sql[0]
 	if f.notNull {
@@ -260,34 +263,22 @@ func (s *schema) scanTargets(obj Model) []any {
 	return out
 }
 
-// utcTimes converts scanned times to UTC; pgx decodes timestamptz in the local zone.
-func (s *schema) utcTimes(obj Model) {
+// fillEmpty sets nil slices and maps of NOT NULL columns to empty ones, which Bun would write as
+// NULL.
+func (s *schema) fillEmpty(obj Model) {
 	v := reflect.ValueOf(obj).Elem()
 	for i := range s.fields {
-		f := v.FieldByIndex(s.fields[i].index)
-		if f.Kind() == reflect.Pointer {
-			if f.IsNil() {
-				continue
-			}
-			f = f.Elem()
+		f := &s.fields[i]
+		fv := v.FieldByIndex(f.index)
+		if !f.notNull || (fv.Kind() != reflect.Slice && fv.Kind() != reflect.Map) || !fv.IsNil() {
+			continue
 		}
-		if t, ok := f.Addr().Interface().(*time.Time); ok {
-			*t = t.UTC()
+		if fv.Kind() == reflect.Slice {
+			fv.Set(reflect.MakeSlice(fv.Type(), 0, 0))
+		} else {
+			fv.Set(reflect.MakeMap(fv.Type()))
 		}
 	}
-}
-
-// value is the field's value as a query argument; nil slices and maps of NOT NULL columns
-// become empty, since pgx sends them as NULL.
-func (f *field) value(obj Model) any {
-	v := reflect.ValueOf(obj).Elem().FieldByIndex(f.index)
-	if f.notNull && (v.Kind() == reflect.Slice || v.Kind() == reflect.Map) && v.IsNil() {
-		if v.Kind() == reflect.Slice {
-			return reflect.MakeSlice(v.Type(), 0, 0).Interface()
-		}
-		return reflect.MakeMap(v.Type()).Interface()
-	}
-	return v.Interface()
 }
 
 // writable fields are the ones the generated create/update actions take.

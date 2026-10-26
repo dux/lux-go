@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -19,8 +20,8 @@ func TestTxRollbackLeavesNoRowsAndNoCache(t *testing.T) {
 		if _, err := Find[Project](c, p.Ref); err != nil { // visible inside the transaction
 			return err
 		}
-		if x := c.Export(p); x.err != nil { // caches the uncommitted export
-			return x.err
+		if _, err := Load[Project](c, []string{p.Ref}); err != nil { // reads the uncommitted row
+			return err
 		}
 		return boom
 	})
@@ -31,8 +32,8 @@ func TestTxRollbackLeavesNoRowsAndNoCache(t *testing.T) {
 	if _, err := Find[Project](as(app, ann), p.Ref); !errors.As(err, &e) || e.Status != http.StatusNotFound {
 		t.Errorf("rolled back project: err = %v", err)
 	}
-	if _, ok := app.Cache().Get(exportKey("project", p.Ref, false)); ok {
-		t.Error("export of a rolled back row is still cached")
+	if _, ok := app.Cache().Get(rowKey("project", p.Ref)); ok {
+		t.Error("a rolled back row is cached")
 	}
 }
 
@@ -40,7 +41,7 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 	app := newApp(t, nil, nil)
 	ann := createUser(t, app, "ann@example.com", "Ann")
 	p := createProject(t, app, ann, "Alpha", ann)
-	if got := exportJSON(t, as(app, ann).Export(p))["owner"].(map[string]any)["name"]; got != "Ann" {
+	if got := exportJSON(t)(p.Export(as(app, ann), false))["owner"].(map[string]any)["name"]; got != "Ann" {
 		t.Fatalf("owner = %v", got)
 	}
 	boom := errors.New("boom")
@@ -67,7 +68,8 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := map[string]bool{}
-	projects, err := Select[Project](system(app), "")
+	var projects []*Project
+	err = app.DB().NewSelect().Model(&projects).Scan(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +79,7 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 	if len(names) != 2 || !names["Alpha"] || !names["Kept"] {
 		t.Errorf("projects after commit = %v, want Alpha and Kept", names)
 	}
-	if got := exportJSON(t, as(app, ann).Export(p))["owner"].(map[string]any)["name"]; got != "Ann Renamed" {
+	if got := exportJSON(t)(p.Export(as(app, ann), false))["owner"].(map[string]any)["name"]; got != "Ann Renamed" {
 		t.Errorf("owner after commit = %v", got)
 	}
 }

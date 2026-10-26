@@ -11,9 +11,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dux/lux-go/lux/internal/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/uptrace/bun"
 )
 
 // TestMain keeps request logs out of test output.
@@ -23,20 +25,35 @@ func TestMain(m *testing.M) {
 }
 
 type User struct {
+	bun.BaseModel `bun:"table:users"`
 	Record
-	Name           string `db:"name"`
-	Email          string `db:"email" lux:"required,email,unique"`
-	Avatar         string `db:"avatar"`
-	SessionVersion int    `db:"session_version" lux:"readonly"`
+	Name           string `bun:"name"`
+	Email          string `bun:"email" lux:"required,email,unique"`
+	Avatar         string `bun:"avatar"`
+	SessionVersion int    `bun:"session_version" lux:"readonly"`
 }
 
-func (u *User) Export(e *Export) {
-	e.Set("name", u.Name)
-	e.Set("email", u.Email)
-	e.Set("avatar", u.Avatar)
-	if e.Full {
-		e.Set("created_at", u.CreatedAt)
+type testUser struct {
+	Ref    string `json:"ref"`
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Avatar string `json:"avatar"`
+}
+
+type testUserFull struct {
+	testUser
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (u *User) small() *testUser {
+	return &testUser{Ref: u.Ref, Name: u.Name, Email: u.Email, Avatar: u.Avatar}
+}
+
+func (u *User) Export(c *Ctx, full bool) (any, error) {
+	if !full {
+		return u.small(), nil
 	}
+	return testUserFull{testUser: *u.small(), CreatedAt: u.CreatedAt}, nil
 }
 
 func (u *User) Can(c *Ctx, a Action) error {
@@ -56,19 +73,41 @@ func (u *User) Can(c *Ctx, a Action) error {
 }
 
 type Project struct {
+	bun.BaseModel `bun:"table:projects"`
 	Record
-	Name        string `db:"name" lux:"required,max=100" doc:"project name"`
-	Description string `db:"description"`
-	OwnerRef    string `db:"owner_ref" lux:"required"`
+	Name        string `bun:"name" lux:"required,max=100" doc:"project name"`
+	Description string `bun:"description"`
+	OwnerRef    string `bun:"owner_ref" lux:"required"`
 }
 
-func (p *Project) Export(e *Export) {
-	e.Set("name", p.Name)
-	Ref[User](e, "creator", p.CreatorRef)
-	Ref[User](e, "owner", p.OwnerRef)
-	if e.Full {
-		e.Set("description", p.Description)
+type testProject struct {
+	Ref     string    `json:"ref"`
+	Name    string    `json:"name"`
+	Creator *testUser `json:"creator"`
+	Owner   *testUser `json:"owner"`
+}
+
+type testProjectFull struct {
+	testProject
+	Description string `json:"description"`
+}
+
+func (p *Project) Export(c *Ctx, full bool) (any, error) {
+	users, err := Load[User](c, []string{p.CreatorRef, p.OwnerRef})
+	if err != nil {
+		return nil, err
 	}
+	out := testProject{Ref: p.Ref, Name: p.Name}
+	if u, ok := users[p.CreatorRef]; ok {
+		out.Creator = u.small()
+	}
+	if u, ok := users[p.OwnerRef]; ok {
+		out.Owner = u.small()
+	}
+	if !full {
+		return out, nil
+	}
+	return testProjectFull{testProject: out, Description: p.Description}, nil
 }
 
 func (p *Project) Can(c *Ctx, a Action) error {
@@ -84,8 +123,8 @@ func (p *Project) Can(c *Ctx, a Action) error {
 	return Forbidden("not your project")
 }
 
-func (*Project) Scope(c *Ctx) (string, []any) {
-	return "creator_ref = $1 OR owner_ref = $1", []any{c.UserRef()}
+func (*Project) Scope(c *Ctx, q *bun.SelectQuery) *bun.SelectQuery {
+	return q.Where("creator_ref = ? OR owner_ref = ?", c.UserRef(), c.UserRef())
 }
 
 const appYAML = `
@@ -113,9 +152,9 @@ func newApp(t *testing.T, setup func(*pgxpool.Config), register func(*App)) *App
 	if setup != nil {
 		setup(pc)
 	}
-	app := NewWithPool(&cfg, testdb.Open(t, pc))
-	Register[User](app, "user", "users")
-	Register[Project](app, "project", "projects")
+	app := openApp(t, &cfg, pc)
+	Register[User](app, "user")
+	Register[Project](app, "project")
 	UseUsers[User](app, func(c *Ctx, p Profile) (*User, error) {
 		u, err := FindBy[User](c, "email", p.Email)
 		var e *Error
@@ -131,6 +170,17 @@ func newApp(t *testing.T, setup func(*pgxpool.Config), register func(*App)) *App
 	if err := app.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	return app
+}
+
+// openApp builds an app on pc and closes it before the test schema is dropped.
+func openApp(t *testing.T, cfg *Config, pc *pgxpool.Config) *App {
+	t.Helper()
+	app, err := NewWithPoolConfig(cfg, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
 	return app
 }
 
@@ -185,14 +235,20 @@ func decode(t *testing.T, body string) map[string]any {
 	return out
 }
 
-// exportJSON marshals an export and parses it back.
-func exportJSON(t *testing.T, x Exported) map[string]any {
-	t.Helper()
-	b, err := json.Marshal(x)
-	if err != nil {
-		t.Fatal(err)
+// exportJSON marshals an export and parses it back: exportJSON(t)(obj.Export(c, false)). Go
+// forwards a multi-value call only when it is the sole argument, hence the inner func.
+func exportJSON(t *testing.T) func(v any, err error) map[string]any {
+	return func(v any, err error) map[string]any {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decode(t, string(b))
 	}
-	return decode(t, string(b))
 }
 
 // as is a job context acting as u.

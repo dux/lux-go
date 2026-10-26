@@ -1,7 +1,7 @@
 <info>
   <ul>
-    <li>Edits one todo (prop <code>todo</code>), shown with <code>Dialog.open('todo-form', { todo })</code>: title, due date and done</li>
-    <li>Saving sends the <code>updated_at</code> it read and ends the dialog with the saved todo; a 409 conflict fails it, so the caller reloads. An emptied date sends <code>due_at: null</code>, which clears it</li>
+    <li>Edits one todo (prop <code>todo</code>), shown with <code>Dialog.open('todo-form', { todo })</code>: title, due date and done, or deletes it</li>
+    <li>Ends the dialog with <code>{ saved }</code> or <code>{ deleted: true }</code>. Saving sends the <code>updated_at</code> it read; a 409 conflict fails the dialog, so the caller reloads. An emptied date sends <code>due_at: null</code>, which clears it</li>
   </ul>
 </info>
 
@@ -21,11 +21,20 @@
         due_at: data.due ? data.due + 'T00:00:00Z' : null,
       }
       try {
-        Dialog.close(await api('todo/update', params))
+        Dialog.close({ saved: await api('todo/update', params) })
       } catch (error) {
         // a conflict means the row is stale: the caller reloads
         if (error.code === 'conflict') Dialog.fail(error)
         else Toast.show(error.message)
+      }
+    }
+
+    async remove() {
+      try {
+        await api('todo/delete', { ref: this.props.todo.ref })
+        Dialog.close({ deleted: true })
+      } catch (error) {
+        Toast.show(error.message)
       }
     }
 
@@ -72,6 +81,10 @@
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;
+
+    .delete {
+      margin-right: auto;
+    }
   }
 </style>
 
@@ -89,6 +102,7 @@
     Done
   </label>
   <div class="actions">
+    <button type="button" class="link danger delete" onclick="fez.remove()">Delete</button>
     <button type="button" class="btn secondary" onclick="Dialog.close()">Cancel</button>
     <button class="btn">Save</button>
   </div>

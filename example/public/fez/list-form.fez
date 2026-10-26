@@ -1,0 +1,78 @@
+<info>
+  <ul>
+    <li>Renames one list (prop <code>list</code>, the full export), shown with <code>Dialog.open('list-form', { list, owner })</code>; the owner can also delete it</li>
+    <li>Ends the dialog with <code>{ saved }</code> or <code>{ deleted: true }</code>. Saving sends the <code>updated_at</code> it read; a 409 conflict fails the dialog, so the caller reloads</li>
+  </ul>
+</info>
+
+<script>
+  class {
+    PROPS = { owner: Boolean }
+
+    onMount() {
+      this.state.nameInput.select()
+    }
+
+    async onSubmit(data) {
+      const list = this.props.list
+      try {
+        Dialog.close({ saved: await api('list/update', { ref: list.ref, updated_at: toISO(list.updated_at), name: data.name }) })
+      } catch (error) {
+        if (error.code === 'conflict') Dialog.fail(error)
+        else Toast.show(error.message)
+      }
+    }
+
+    async remove() {
+      const list = this.props.list
+      if (!confirm('Delete the list "' + list.name + '" and all its todos?')) return
+      try {
+        await api('list/delete', { ref: list.ref })
+        Dialog.close({ deleted: true })
+      } catch (error) {
+        Toast.show(error.message)
+      }
+    }
+  }
+</script>
+
+<style>
+  label {
+    display: block;
+    margin-bottom: 14px;
+    font-size: 13px;
+    color: var(--muted);
+
+    input[type=text] {
+      display: block;
+      width: 100%;
+      margin-top: 4px;
+      color: var(--fg);
+    }
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 20px;
+
+    .delete {
+      margin-right: auto;
+    }
+  }
+</style>
+
+<form>
+  <label>
+    Name
+    <input type="text" name="name" value={props.list.name} minlength="2" maxlength="80" required fez:this="nameInput" />
+  </label>
+  <div class="actions">
+    {#if props.owner}
+      <button type="button" class="link danger delete" onclick="fez.remove()">Delete list</button>
+    {/if}
+    <button type="button" class="btn secondary" onclick="Dialog.close()">Cancel</button>
+    <button class="btn">Save</button>
+  </div>
+</form>

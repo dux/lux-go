@@ -3,6 +3,8 @@ package lux
 import (
 	"fmt"
 	"testing"
+
+	"github.com/uptrace/bun"
 )
 
 func TestGeneratedListPages(t *testing.T) {
@@ -77,11 +79,12 @@ func TestPageOrderNewestFirst(t *testing.T) {
 		createProject(t, app, ann, fmt.Sprintf("P%d", i), ann)
 	}
 	c := as(app, ann)
-	first, next, err := Page[Project](c, "owner_ref = $1", []any{ann.Ref}, 2, "")
+	mine := func(q *bun.SelectQuery) *bun.SelectQuery { return q.Where("owner_ref = ?", ann.Ref) }
+	first, next, err := Page[Project](c, 2, "", mine)
 	if err != nil || len(first) != 2 || next == "" {
 		t.Fatalf("first page = %d items, next %q, %v", len(first), next, err)
 	}
-	rest, last, err := Page[Project](c, "owner_ref = $1", []any{ann.Ref}, 2, next)
+	rest, last, err := Page[Project](c, 2, next, mine)
 	if err != nil || len(rest) != 1 || last != "" {
 		t.Fatalf("second page = %d items, next %q, %v", len(rest), last, err)
 	}

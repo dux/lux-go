@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"reflect"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // registerCRUD adds the generated actions of a model: show, create, update, delete, and list
@@ -43,7 +45,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err != nil {
 					return nil, err
 				}
-				return c.ExportFull(obj), nil
+				return obj.Export(c, true)
 			},
 		})
 	}
@@ -59,7 +61,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err := c.Create(obj); err != nil {
 					return nil, err
 				}
-				return c.ExportFull(obj), nil
+				return obj.Export(c, true)
 			},
 		})
 	}
@@ -93,7 +95,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err := c.Update(obj); err != nil {
 					return nil, err
 				}
-				return c.ExportFull(obj), nil
+				return obj.Export(c, true)
 			},
 		})
 	}
@@ -119,22 +121,41 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err != nil {
 					return nil, err
 				}
-				where, args := s.newObject().(Scoper).Scope(c)
-				objs, next, err := page(c, s, where, args, limit, cursor)
+				scope := s.newObject().(Scoper)
+				objs, next, err := page(c, s, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery { return scope.Scope(c, q) })
 				if err != nil {
 					return nil, err
 				}
-				return pageExport(c.exportMany(objs, false), next), nil
+				items, err := exportMany(c, objs, false)
+				if err != nil {
+					return nil, err
+				}
+				return newListPage(items, next), nil
 			},
 		})
 	}
+}
+
+// listPage is one page of a generated list: small exports and the cursor of the next page, null
+// on the last.
+type listPage struct {
+	Items []any   `json:"items"`
+	Next  *string `json:"next"`
+}
+
+func newListPage(items []any, next string) listPage {
+	p := listPage{Items: items}
+	if next != "" {
+		p.Next = &next
+	}
+	return p
 }
 
 // findChecked loads the object named by the ref param and checks the Read policy.
 func findChecked(c *Ctx, s *schema, fields map[string]json.RawMessage) (Model, error) {
 	var ref string
 	_ = json.Unmarshal(fields["ref"], &ref)
-	obj, err := loadOne(c.Context(), c.App, c.db(), s, "ref = $1", ref)
+	obj, err := loadOne(c.Context(), c.DB(), s, "ref = ?", ref)
 	if err != nil {
 		return nil, err
 	}
