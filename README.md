@@ -33,13 +33,13 @@ err = app.Run() // migrate, serve, graceful shutdown on SIGINT/SIGTERM
 `./config/config.yaml` has a `default:` section, deep-merged with the section named by `LUX_ENV` (`development` by default, or `production`, `test`).
 Maps merge per key, other values replace, and an explicit `~` clears a key.
 Unknown keys fail with the file line and a spelling hint.
-Env `PORT`, `SECRET` and `DB_URL` override the file.
+Env `PORT` (listens on `127.0.0.1:$PORT`), `SECRET` and `DB_URL` override the file.
 
 | key | default |
 | --- | --- |
 | `host` | required, public base URL |
 | `secret` | required, at least 32 bytes |
-| `listen` | `:3000` |
+| `listen` | `127.0.0.1:3000`; the app runs behind a reverse proxy (see `c.IP()` in [Context](#context-and-server-pages)) |
 | `static` | off; a dir to serve at `GET /` |
 | `views` | `views`; the dir `c.Render` reads |
 | `exceptions_log` | `log/app.exceptions.log`; `~` = off |
@@ -49,18 +49,27 @@ Env `PORT`, `SECRET` and `DB_URL` override the file.
 | `db.statement_timeout` | `30s`; `0` = none |
 | `cache.max_mb` | `50`, at least `1` |
 | `cache.ttl` | `1h` |
-| `auth.realm` | `auth.authcog.com` |
-| `auth.path` | `/authcog` |
+| `auth.realm` | `auth.authcog.com`; a host (https) or a base URL such as `http://auth.lvh.me:3000` |
+| `auth.path` | `/authcog`; `~` = no sign-in route, for an app that is its own identity provider |
 | `auth.hosts` | hostname of `host` and its subdomains |
-| `auth.cookie` | `lux_session` |
+| `auth.cookie` | `lux_session`, the session cookie |
+| `auth.cookie_domain` | off (the request host only); e.g. `lvh.me` shares the session with its subdomains |
 | `auth.session_ttl` | `720h` |
 | `api.docs` | `true` |
+| `locale.default` | `en` (see [Locale](#locale)) |
+| `locale.available` | none: no `/<lang>` detection |
+| `locale.dir` | `config/locales` |
+| `mail.from` | required with `mail.smtp.host` (see [Mail](#mail)) |
+| `mail.smtp.host` | off: mail goes to `./tmp/mail` |
+| `mail.smtp.port` | `587` |
+| `mail.smtp.user`, `mail.smtp.password` | off: no auth |
 
 ## Models
 
 Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns (`[]string` columns need `,array`).
-A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`) and implements `Export` and `Can`.
-`lux:"required,unique,index,email,readonly,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
+A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Export` and `Can`.
+`lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
+`immutable` is set on create only: `c.Update` and the generated update fail with a field error `can't be changed` when its value differs from the stored row.
 A pointer field is nullable; every other field is `NOT NULL` with a default.
 
 ```go
@@ -75,6 +84,15 @@ type Project struct {
 
 Migrate creates tables, adds missing columns and creates indexes (GIN for arrays and maps).
 It never drops columns or changes types; a column the model lacks is logged.
+An `Indexes() []lux.Index` method adds composite indexes, named `<table>_<col1>_<col2>_key` when unique, else `_idx`, cut to the 63 bytes Postgres keeps:
+
+```go
+func (*Member) Indexes() []lux.Index {
+	return []lux.Index{{Columns: []string{"user_ref", "realm_ref"}, Unique: true}}
+}
+```
+
+A duplicate on a unique index (tag or `Indexes`) is a field error `is already taken`, on the index's last column.
 
 Queries are Bun: `c.DB()` is the database, or the transaction inside `lux.Tx`, and `app.DB()` the `*bun.DB` outside a request.
 
@@ -88,14 +106,53 @@ err := c.DB().NewSelect().Model(&todos).
 ```
 
 Every scan is UTC, and every scanned row carries the cache token taken before its query, so exports built from plain Bun reads are cached safely.
-lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through the cache, with the Read policy), and `c.Create(obj)`, `c.Update(obj)`, `c.Delete(obj)` (refs, timestamps, policies, validation, cache invalidation in every process).
+Connections run with `TimeZone=UTC`, so `timestamp` columns of an existing database hold UTC too.
+lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through the cache, with the Read policy), and `c.Create(obj)`, `c.Update(obj)`, `c.Delete(obj)` (refs, timestamps, policies, validation, hooks, cache invalidation in every process).
+`c.Create` sets `creator_ref` unless it is set, and `updater_ref`, to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
+
+Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
+The hooks are optional model methods; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
+
+```go
+func (m *Member) BeforeSave(c *lux.Ctx, op lux.Action) error { // op: lux.Create or lux.Update
+	m.Email = strings.ToLower(strings.TrimSpace(m.Email)) // normalize before the tag rules
+	return nil
+}
+
+func (m *Member) AfterSave(c *lux.Ctx, op lux.Action) error {
+	return c.Create(&EventLog{Kind: "member/" + string(op), ObjectRef: m.Ref})
+}
+
+func (m *Member) AfterDelete(c *lux.Ctx) error {
+	return c.Create(&EventLog{Kind: "member/delete", ObjectRef: m.Ref})
+}
+```
 
 `lux.Tx(c, func(c *lux.Ctx) error)` runs everything done with the inner `c` in one transaction; a nested `Tx` is a savepoint.
 Cache entries of the objects written inside drop when the outer transaction ends, committed or not.
 
 `lux.Page[T](c, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery)` returns one page, newest first, and the next cursor; the function adds the filters (`nil` = every row).
+
+## Shared store
+
+`app.KV()` is a key-value store with expiry shared by every process, on the unlogged table `lux_kv` that Migrate creates: login codes, single-use nonces, throttle counters.
+`Get(ctx, key)` and `Take(ctx, key)` return `(value, ok, err)`; `Take` deletes the key in the same statement, so of concurrent callers exactly one gets it.
+`Set(ctx, key, value, ttl)` replaces the value and expiry, `Delete(ctx, key)` removes it.
+`Incr(ctx, key, ttl)` returns the new count; the ttl starts when the key is created and incrementing keeps it, so it is a fixed window.
+Expired keys read as absent, and every 100th write deletes them.
+Calls never join `lux.Tx`, and a Postgres crash empties the table.
+
+```go
+n, err := app.KV().Incr(ctx, "pass:"+email, 15*time.Minute)
+if err != nil {
+	return err
+}
+if n > 5 {
+	return lux.Forbidden("too many attempts, try again later")
+}
+```
 
 ## Policies
 
@@ -143,18 +200,40 @@ Answers are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","
 
 ## Auth
 
-`GET /authcog` sends the browser to AuthCog and finishes the sign-in when it comes back; `redirect_to` picks the page to land on.
-The `fromProfile` func given to `UseUsers` finds or creates the user, and `lux.CurrentUser[User](c)` returns it on later requests.
-The user model needs ``SessionVersion int `bun:"session_version" lux:"readonly"` ``: sessions carry it, and `c.LogoutAll()` bumps it to log the user out on every device.
+`GET /authcog` (`auth.path`) sends the browser to AuthCog and finishes the sign-in when it comes back; `redirect_to` picks the page to land on.
+The pending sign-ins live in the session, so a sign-in finishes only in the browser that started it.
+The `fromProfile` func given to `UseUsers` finds or creates the user, `c.Login(user)` puts it in the session, and `lux.CurrentUser[User](c)` returns it on later requests.
+The user model needs ``SessionVersion int `bun:"session_version" lux:"readonly"` ``: the session carries it, and `c.LogoutAll()` bumps it to log the user out on every device.
+`c.Logout()` clears the whole session, as does a request whose user is gone or was logged out everywhere.
+`c.SetUser(user)` makes user the request's user without touching the session, for requests that authenticate themselves (an API key checked in `app.Before`).
+A request with an `Authorization: Bearer` header is never logged in from the session cookie: it is a guest until the app checks its token and calls `c.SetUser`.
 The session user is loaded through the cache, so a logged-in request normally runs no user query; updating or deleting the user drops that entry in every process.
 `auth/me`, `auth/logout` and `auth/logout_all` are built in.
-Outside production, requests from localhost may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user.
+Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user.
+
+## Sessions and CSRF
+
+`c.Session()` is a JSON map sealed with AES-256-GCM (key from `secret` through HKDF-SHA256) into the one `auth.cookie` cookie, which also holds the login and the CSRF token: `Get(key, &out)`, `GetString(key)`, `Set(key, v)`, `Delete(key)`, `Clear()`.
+A tampered, foreign or expired cookie reads as an empty session; of several cookies with the name, the first that unseals is used.
+A changed session goes out as `Set-Cookie` right before the response starts, or when the handler ends without writing; set it before writing the body.
+The cookie is `Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` over https, `Max-Age` `auth.session_ttl` (renewed on every change), and `Domain=auth.cookie_domain` when set.
+With `auth.cookie_domain`, every write also deletes a host-only cookie of the same name (left from before it was set), so it cannot shadow the session or survive a logout.
+The cookie holds about 4 KB, so keep the session small.
+On a context from `app.NewCtx` the session lives in memory only.
+
+`c.CSRF()` is the session's token (32 random bytes, base64url), made on first use and rotated by `c.Login`.
+A request other than GET, HEAD and OPTIONS that carries the session cookie and no `Authorization: Bearer` header must send it as the `X-CSRF-Token` header or a `_csrf` form field, else it fails with 403 `csrf`.
+The field is read only from urlencoded and multipart bodies (so a JSON body stays unread) of at most 32 MiB; send the header with bigger uploads.
+Bearer requests need no token because the cookie never logs them in; any other `Authorization` header (such as Basic, which browsers add on their own) does not skip the check.
+Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, forms in `<input type="hidden" name="_csrf" value="{{.CSRF}}">`.
+`app.CSRFExempt("/saml/acs/")` turns the check off for paths with that prefix, for endpoints other sites post to.
 
 ## Routes
 
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 `c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host); branch on it instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
+`GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
 
 ## Errors
 
@@ -180,7 +259,7 @@ The error id is the first 8 characters of `uid`, the fingerprint dboss groups by
 
 Every handler, action, policy and validator gets the request as `c *lux.Ctx`.
 `c.Var` is a per-request `map[string]any` shared by every copy of `c` (`AsSystem`, `AsUser`, `Tx`); lux sets `current_user` (nil for guests) and the app fills the rest.
-`app.Before(func(c *lux.Ctx) error)` runs before every request, static files included, once the user is known; an error answers the request.
+`app.Before(func(c *lux.Ctx) error)` runs before every request, static files included, once the user is known; an error answers the request, and so does a hook that writes the response itself (`c.Redirect`, a static file): routing is skipped.
 
 ```go
 app.Before(func(c *lux.Ctx) error {
@@ -194,9 +273,18 @@ app.Get("/about", func(c *lux.Ctx) error {
 })
 ```
 
+`c.IP()` and `c.Country()` trust the proxy in front: lux expects a reverse proxy such as dboss on loopback.
+When the TCP peer is loopback, `X-Real-IP` is the client, unless that address is in Cloudflare's published ranges (built in), then `CF-Connecting-IP` is, and `CF-IPCountry` gives `c.Country()` (upper-case ISO code, `""` for unknown and Tor).
+Any other peer is the client itself and its headers are ignored; `c.Country()` is then `""`.
+The exceptions log records `c.IP()`.
+
 `c.Render("<layout>/<path>")` answers 200 with `views/<layout>/<path>.{html,haml,md}` inside the layout `views/layouts/<layout>.{html,haml}`.
+`c.RenderIn(layout, name)` renders any view `<dir>/<name>` inside `views/layouts/<layout>`, or alone when `layout` is `""` (dialogs, XHR fragments).
+`c.RenderString(layout, name)` returns the HTML instead of answering, for mail bodies; it also works on `app.NewCtx(ctx)`.
 Names have no extension; two files for one name (`about.html` and `about.md`) are an error.
 Templates are `html/template` with `c` as their data; the layout also gets the rendered page as `{{.Content}}`.
+`{{partial "shared/card" .Var.item}}` renders `views/shared/card.{html,haml,md}` with that data, and partials may call partials.
+`app.Funcs(template.FuncMap{...})`, called before `Run`, adds funcs to every page, layout and partial.
 
 ```html
 <title>{{.Var.title}} - {{.Var.app_name}}</title>
@@ -211,20 +299,60 @@ Templates are `html/template` with `c` as their data; the layout also gets the r
 %h1= .Var.title
 %a.button#back{href: "/l/{{.Ref}}", hidden: false} Back
 %input(type="checkbox" checked)
+%ui-icon.hover:text-red{size: 14,
+  title: 'it\'s "here"'} gear
 - with .Var.current_user
   %p= .Email
 - else
   %p Not signed in. <a href="/authcog">Sign in</a>
+:javascript
+  window.ref = {{.Var.ref}};
 -# a comment, nested lines too
 \- a line starting with a dash
 ```
 
-Supported: `!!!`, `%tag.class#id`, `{ruby: "attrs", flag: true}` or `(html="attrs" flag)`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#` and `\`; any other line is template text.
-Filters, multiline, `&=`/`!=` and whitespace markers are not.
+Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:underline`), `.class` or `#id` alone for a `div`, `{ruby: "attrs", 'quoted-key': 'single', size: 14, flag: true}` or `(html="attrs" single='x' flag)` (both may continue on the next lines until they close), `%tag= expr`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#`, `\` and the filters `:javascript` (`<script>`), `:css` (`<style>`), `:plain` and `:preserve` (the indented lines as is, newlines kept); any other line is template text.
+Ruby code, `#{}` interpolation, `&=`/`!=`, `|` multiline, whitespace markers, nested `data: {}` hashes and other filters are not.
 Output has no whitespace between lines; a line after text (not a tag) gets one space, so two text lines stay two words.
 
 Development re-reads views on every render; production parses each one once.
 Rendering goes into a buffer first, so a template error is a clean 500, never half a page.
+
+## Locale
+
+```yaml
+locale:
+  default: en          # default
+  available: [en, hr]  # empty (default) = no detection
+  dir: config/locales  # default
+```
+
+Translations are the lux-fw files `<dir>/<namespace>/<lang>.txt`, one `key: value` per line (blank lines and lines without `:` are skipped):
+
+```
+continue_to: Continue to %{name}
+title: Sign in
+```
+
+`c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in `auth/<locale>.txt`, then in the default locale's file, then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`.
+Templates call `{{.T "auth.title"}}`.
+Development re-reads a file when it changes; production reads each once.
+
+A leading `/<lang>` path segment for an available locale is stripped before routing (`/hr/profile` runs the `/profile` route) and remembered in the session key `locale`; without it the session's locale applies, else the default.
+`c.Locale()` is the code, `c.LocalePath("hr")` the current path and query under `/hr` for a language switcher.
+
+## Mail
+
+```yaml
+mail:
+  from: AuthCog <bot@authcog.com>
+  smtp: {host: smtp.example.com, port: 587, user: bot, password: secret}
+```
+
+`app.SendMail(ctx, lux.Message{To, Subject, HTML})` sends one HTML mail and waits: over SMTP with STARTTLS when the server offers it and PLAIN auth when `user` is set (never in clear text, except to localhost).
+`app.Mail(ctx, msg)` builds it (a bad address is returned) and sends in the background, at most 4 at a time, else inline; background errors go to `slog` and `app.Close()` waits for running sends.
+Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<time>-<subject>.html`, the envelope in a comment on top.
+Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
 
 ## Example
 
@@ -240,6 +368,7 @@ In development the header has a Debug toggle: every user, list and todo then get
 The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` loads `public/app.css` (theme), `public/app.js` (API and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `todo-form`, `list-form`, `app-dialog`, `debug-drawer`, `app-toast`).
 `index.html` and the server pages' layout (`views/layouts/main.html`) both wrap their content in `<div id="main" class="pjax">` and load the same `app.css`, Fez and `app.js`, so links between them swap that container through `Fez.pjax` instead of reloading.
 A swap keeps the first page's `<head>`, which is why the heads must match; links that leave the app (`/api`, AuthCog sign-in, dev login) carry `class="direct"` to load normally.
+The layout has the CSRF meta tag, but the static `index.html` cannot, so `app.js` sends the meta tag's token and `todo-app` replaces it with the one `app/info` returns; `app/info` is exempt from the check (it changes nothing, and other sites cannot read its answer).
 `app-dialog` is a generic modal: `await Dialog.open(name, props, { title })` mounts any component inside it, which ends it with `Dialog.close(value)` or `Dialog.fail(error)`; Escape and the backdrop resolve `null`.
 Clicking a todo opens `todo-form` in it (title, due date, done, delete); clicking the list name opens `list-form` (rename, and delete for the owner).
 Exports send times as Unix seconds; the UI converts them with `fromUnix` and sends `updated_at` back as RFC 3339, which the generated `update` compares to the second.
@@ -257,6 +386,7 @@ Where each feature is used:
 | `Only`, `Scope` | `user` keeps show/update; `list/list` from `List.Scope` |
 | AuthCog, `UseUsers`, `CurrentUser` | `signIn` creates or refreshes the user; `app/info`, `/l/{ref}` |
 | `LogoutAll`, `Logout` | "Log out everywhere"; `POST /logout` |
+| `Session`, `CSRF`, `CSRFExempt` | the layout's `csrf-token` meta tag, `app/info` (exempt) hands out the token, `api()` sends `X-CSRF-Token`, the logout form a `_csrf` field |
 | `Tx` | `list/clear_done`, `list/delete`, the seed |
 | Bulk Bun update, `Invalidate`, `ExportList` | `list/check_all` (`NewUpdate` ... `Returning("ref")`) |
 | `Export`, `Load` | list owner and members, todo creator (`people`), `debug/export` |

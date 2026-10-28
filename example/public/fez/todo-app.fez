@@ -1,7 +1,7 @@
 <info>
   <ul>
     <li>App shell: header, the AuthCog sign-in card for guests, the lists layout for users</li>
-    <li>Loads <code>app/info</code> (public) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
+    <li>Loads <code>app/info</code> (public, CSRF-exempt: it hands out the CSRF token for <code>api()</code> and the logout form) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
     <li>Debug toggle (development only) flips <code>globalState.debug</code>, remembered in localStorage</li>
   </ul>
 </info>
@@ -19,6 +19,7 @@
     async load() {
       await act(async () => {
         const info = await api('app/info')
+        window.csrfToken = info.csrf
         document.title = info.name + ' - lux-go example'
         this.globalState.info = info
         this.globalState.debug = info.dev && Fez.localStorage.get('debug', false)
@@ -180,7 +181,7 @@
     {#if globalState.info.dev}
       <button class="link toggle" class:on={globalState.debug} title="Show the exports of every object" onclick="fez.toggleDebug()">Debug</button>
     {/if}
-    <form method="post" action="/logout"><button class="link">Log out</button></form>
+    <form method="post" action="/logout"><input type="hidden" name="_csrf" value={globalState.info.csrf} /><button class="link">Log out</button></form>
     <button class="link danger" title="Ends the session on every device" onclick="fez.logoutAll()">Log out everywhere</button>
   {/if}
   <a class="link" href="/about">About</a>

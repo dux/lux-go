@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -173,7 +172,7 @@ func (a *App) newException(c *Ctx, err error) *exception {
 		Dump:        dump.String(),
 		Message:     err.Error(),
 		User:        logUser(c),
-		IP:          clientIP(r),
+		IP:          c.IP(),
 		Description: ex.route,
 		Method:      r.Method,
 		URL:         scrubURL(Scheme(r) + "://" + r.Host + r.URL.RequestURI()),
@@ -333,16 +332,6 @@ func logUser(c *Ctx) string {
 		}
 	}
 	return c.userRef
-}
-
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		return strings.TrimSpace(strings.Split(fwd, ",")[0])
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 var (

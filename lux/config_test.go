@@ -49,6 +49,8 @@ production:
   auth:
     hosts: [c.test]
     realm: ~
+    path: ~
+    cookie_domain: example.com
   cache:
     ttl: ~
 development:
@@ -67,10 +69,12 @@ development:
 		{"sibling kept", cfg.DB.MaxConns, int32(4)},
 		{"array replaced", cfg.Auth.Hosts, []string{"c.test"}},
 		{"~ clears default string", cfg.Auth.Realm, ""},
+		{"~ turns the sign-in route off", cfg.Auth.Path, ""},
+		{"cookie_domain", cfg.Auth.CookieDomain, "example.com"},
 		{"~ clears default duration", cfg.Cache.TTL, time.Duration(0)},
 		{"default kept", cfg.Cache.MaxMB, 50},
 		{"default kept", cfg.Auth.SessionTTL, 720 * time.Hour},
-		{"default kept", cfg.Listen, ":3000"},
+		{"default kept", cfg.Listen, "127.0.0.1:3000"},
 		{"default kept", cfg.DB.Migrate, true},
 		{"default kept", cfg.API.Docs, true},
 		{"Dev", cfg.Dev(), false},
@@ -126,7 +130,7 @@ func TestLoadConfigEnvOverrides(t *testing.T) {
 	if err := LoadConfig(&cfg, writeConfig(t, baseYAML)); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Secret != "from-env-from-env-from-env-from-env!" || cfg.Listen != ":4000" || cfg.DB.URL != "postgres:///env" {
+	if cfg.Secret != "from-env-from-env-from-env-from-env!" || cfg.Listen != "127.0.0.1:4000" || cfg.DB.URL != "postgres:///env" {
 		t.Errorf("overrides: %+v", cfg)
 	}
 }

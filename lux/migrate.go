@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// migrate creates the table, adds missing columns and creates indexes. It never drops columns or
-// changes types; a column the model lacks is only logged.
+// migrate creates the table, adds missing columns and creates indexes (tags and Indexes). It never
+// drops columns or changes types; a column the model lacks is only logged.
 func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 	table := pgx.Identifier{s.table}.Sanitize()
 	defs := make([]string, len(s.fields))
@@ -52,13 +52,13 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 		f := &s.fields[i]
 		col := pgx.Identifier{f.column}.Sanitize()
 		if f.unique {
-			name := pgx.Identifier{s.table + "_" + f.column + "_key"}.Sanitize()
+			name := pgx.Identifier{Index{Columns: []string{f.column}, Unique: true}.name(s.table)}.Sanitize()
 			if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s)", name, table, col)); err != nil {
 				return err
 			}
 		}
 		if f.indexed {
-			name := pgx.Identifier{s.table + "_" + f.column + "_idx"}.Sanitize()
+			name := pgx.Identifier{Index{Columns: []string{f.column}}.name(s.table)}.Sanitize()
 			using := ""
 			if f.sqlType == "text[]" || f.sqlType == "jsonb" {
 				using = " USING gin"
@@ -66,6 +66,20 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 			if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s%s (%s)", name, table, using, col)); err != nil {
 				return err
 			}
+		}
+	}
+	for _, ix := range s.indexes {
+		cols := make([]string, len(ix.Columns))
+		for i, col := range ix.Columns {
+			cols[i] = pgx.Identifier{col}.Sanitize()
+		}
+		unique := ""
+		if ix.Unique {
+			unique = "UNIQUE "
+		}
+		name := pgx.Identifier{ix.name(s.table)}.Sanitize()
+		if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s)", unique, name, table, strings.Join(cols, ", "))); err != nil {
+			return err
 		}
 	}
 	return nil

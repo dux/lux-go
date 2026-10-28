@@ -46,6 +46,7 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 	if !outermost {
 		changes = c.tx.changes
 	}
+	mark := len(*changes)
 	inner := *c
 	inner.tx = &txState{tx: tx, changes: changes}
 
@@ -53,6 +54,11 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 	defer func() {
 		if !committed {
 			_ = tx.Rollback()
+			// the objects written here hold state that was never saved: they still drop, but
+			// get no fresh token when an outer transaction commits
+			for i := mark; i < len(*changes); i++ {
+				(*changes)[i].obj = nil
+			}
 		}
 		if !outermost {
 			return

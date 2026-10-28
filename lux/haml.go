@@ -3,6 +3,7 @@ package lux
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -20,8 +21,9 @@ type hamlBlock struct {
 }
 
 // compileHAML turns a small HAML subset into html/template source: elements with .class, #id,
-// {ruby: "attrs"} or (html="attrs"), "= expr", "- if/else if/else/with/range", "-#" comments,
-// "!!!" and "\" escapes. Every other line is copied as template text.
+// {ruby: "attrs"} or (html="attrs") (may span lines), "= expr", "- if/else if/else/with/range",
+// "-#" comments, ":javascript", ":css", ":plain" and ":preserve" filters, "!!!" and "\" escapes.
+// Every other line is copied as template text.
 // Lines are joined with no whitespace; a line right after text (not a tag, a control line or a
 // closing tag) gets one space, so "Hello" and "world" on two lines stay two words.
 func compileHAML(src string) (string, error) {
@@ -40,12 +42,13 @@ func compileHAML(src string) (string, error) {
 		}
 	}
 
-	for i, line := range strings.Split(src, "\n") {
+	lines := strings.Split(src, "\n")
+	for i := 0; i < len(lines); i++ {
 		n := i + 1
 		fail := func(format string, args ...any) (string, error) {
 			return "", fmt.Errorf("line %d: %s", n, fmt.Sprintf(format, args...))
 		}
-		line = strings.TrimSuffix(line, "\r")
+		line := strings.TrimSuffix(lines[i], "\r")
 		body := strings.TrimLeft(line, " \t")
 		if strings.TrimSpace(body) == "" {
 			continue
@@ -118,8 +121,27 @@ func compileHAML(src string) (string, error) {
 			out = "<!doctype html>"
 		case body[0] == '=':
 			out = "{{" + strings.TrimSpace(body[1:]) + "}}"
+		case hamlFilter.MatchString(body):
+			var content []string
+			content, i = hamlFilterBody(lines, i+1, indent)
+			switch name := strings.TrimSpace(body[1:]); name {
+			case "javascript":
+				out = "<script>\n" + strings.Join(content, "\n") + "\n</script>"
+			case "css":
+				out = "<style>\n" + strings.Join(content, "\n") + "\n</style>"
+			case "plain", "preserve":
+				out = strings.Join(content, "\n")
+			default:
+				return fail("unknown filter :%s", name)
+			}
 		case body[0] == '%' || body[0] == '.' || body[0] == '#':
 			el, err := parseHAMLElement(body)
+			// an attribute list left open continues on the next lines
+			for errors.Is(err, errHAMLOpen) && i+1 < len(lines) {
+				i++
+				body += " " + strings.TrimSpace(lines[i])
+				el, err = parseHAMLElement(body)
+			}
 			if err != nil {
 				return fail("%s", err.Error())
 			}
@@ -148,6 +170,40 @@ func compileHAML(src string) (string, error) {
 	return b.String(), nil
 }
 
+// hamlFilter is a filter line such as ":javascript".
+var hamlFilter = regexp.MustCompile(`^:[a-z]+\s*$`)
+
+// hamlFilterBody collects the lines from start that are blank or indented deeper than indent,
+// dedented by the shallowest of them and with trailing blank lines dropped. It returns them and
+// the index of the last line consumed.
+func hamlFilterBody(lines []string, start, indent int) ([]string, int) {
+	end, cut := start, -1
+	for ; end < len(lines); end++ {
+		line := strings.TrimRight(lines[end], " \t\r")
+		if line == "" {
+			continue
+		}
+		ws := len(line) - len(strings.TrimLeft(line, " \t"))
+		if ws <= indent {
+			break
+		}
+		if cut < 0 || ws < cut {
+			cut = ws
+		}
+	}
+	var out []string
+	for _, line := range lines[start:end] {
+		if line = strings.TrimRight(line, " \t\r"); line != "" {
+			line = line[cut:]
+		}
+		out = append(out, line)
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return out, end - 1
+}
+
 // hamlElement is one parsed element line; content is "" when the element opens a block.
 type hamlElement struct {
 	name, open, content string
@@ -173,7 +229,7 @@ func parseHAMLElement(s string) (hamlElement, error) {
 	for p < len(s) && (s[p] == '.' || s[p] == '#') {
 		kind := s[p]
 		var v string
-		v, p = hamlName(s, p+1, false)
+		v, p = hamlName(s, p+1, true)
 		if v == "" {
 			return el, errors.New("bad class or id")
 		}
@@ -239,7 +295,8 @@ func parseHAMLElement(s string) (hamlElement, error) {
 	return el, nil
 }
 
-// hamlName reads [A-Za-z0-9_-]+ from s at p, plus ':' for tag and attribute names.
+// hamlName reads [A-Za-z0-9_-]+ from s at p, plus ':' for tag, attribute, class and id names
+// (Tailwind variants such as .hover:underline).
 func hamlName(s string, p int, colon bool) (string, int) {
 	start := p
 	for p < len(s) {
@@ -253,7 +310,10 @@ func hamlName(s string, p int, colon bool) (string, int) {
 	return s[start:p], p
 }
 
-var errHAMLAttr = errors.New("bad attribute syntax")
+var (
+	errHAMLAttr = errors.New("bad attribute syntax")
+	errHAMLOpen = errors.New("unclosed attribute list")
+)
 
 func skipSpace(s string, p int) int {
 	for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
@@ -262,18 +322,21 @@ func skipSpace(s string, p int) int {
 	return p
 }
 
-// parseRubyAttrs reads `key: "value", "data-x": true, hidden: false}` from s at p, past the '{'.
-// false drops the attribute.
+// parseRubyAttrs reads `key: "value", 'data-x': true, size: 18, hidden: false}` from s at p,
+// past the '{'. false drops the attribute. errHAMLOpen means s ended before the '}'.
 func parseRubyAttrs(s string, p int) ([]hamlAttr, int, error) {
 	var attrs []hamlAttr
 	for {
-		if p = skipSpace(s, p); p < len(s) && s[p] == '}' {
+		if p = skipSpace(s, p); p >= len(s) {
+			return nil, p, errHAMLOpen
+		}
+		if s[p] == '}' {
 			return attrs, p + 1, nil
 		}
 		var key string
 		var ok bool
-		if p < len(s) && s[p] == '"' {
-			key, p, ok = hamlQuoted(s, p+1)
+		if s[p] == '"' || s[p] == '\'' {
+			key, p, ok = hamlQuoted(s, p+1, s[p])
 		} else {
 			key, p = hamlName(s, p, false)
 			ok = key != ""
@@ -281,14 +344,21 @@ func parseRubyAttrs(s string, p int) ([]hamlAttr, int, error) {
 		if !ok || p >= len(s) || s[p] != ':' {
 			return nil, p, errHAMLAttr
 		}
-		p = skipSpace(s, p+1)
+		if p = skipSpace(s, p+1); p >= len(s) {
+			return nil, p, errHAMLOpen
+		}
 		switch {
-		case p < len(s) && s[p] == '"':
+		case s[p] == '"' || s[p] == '\'':
 			var v string
-			if v, p, ok = hamlQuoted(s, p+1); !ok {
+			if v, p, ok = hamlQuoted(s, p+1, s[p]); !ok {
 				return nil, p, errHAMLAttr
 			}
 			attrs = append(attrs, hamlAttr{name: key, value: v})
+		case s[p] == '-' || s[p] >= '0' && s[p] <= '9':
+			start := p
+			for p++; p < len(s) && (s[p] == '.' || s[p] >= '0' && s[p] <= '9'); p++ {
+			}
+			attrs = append(attrs, hamlAttr{name: key, value: s[start:p]})
 		case strings.HasPrefix(s[p:], "true"):
 			attrs = append(attrs, hamlAttr{name: key, boolean: true})
 			p += 4
@@ -298,20 +368,26 @@ func parseRubyAttrs(s string, p int) ([]hamlAttr, int, error) {
 			return nil, p, errHAMLAttr
 		}
 		switch p = skipSpace(s, p); {
-		case p < len(s) && s[p] == ',':
+		case p >= len(s):
+			return nil, p, errHAMLOpen
+		case s[p] == ',':
 			p++
-		case p < len(s) && s[p] == '}':
+		case s[p] == '}':
 		default:
 			return nil, p, errHAMLAttr
 		}
 	}
 }
 
-// parseHTMLAttrs reads `href="/x" disabled)` from s at p, past the '('.
+// parseHTMLAttrs reads `href="/x" alt='y' disabled)` from s at p, past the '('. errHAMLOpen
+// means s ended before the ')'.
 func parseHTMLAttrs(s string, p int) ([]hamlAttr, int, error) {
 	var attrs []hamlAttr
 	for {
-		if p = skipSpace(s, p); p < len(s) && s[p] == ')' {
+		if p = skipSpace(s, p); p >= len(s) {
+			return nil, p, errHAMLOpen
+		}
+		if s[p] == ')' {
 			return attrs, p + 1, nil
 		}
 		var name string
@@ -321,28 +397,29 @@ func parseHTMLAttrs(s string, p int) ([]hamlAttr, int, error) {
 		a := hamlAttr{name: name, boolean: true}
 		if p < len(s) && s[p] == '=' {
 			var ok bool
-			if p+1 >= len(s) || s[p+1] != '"' {
+			if p+1 >= len(s) || s[p+1] != '"' && s[p+1] != '\'' {
 				return nil, p, errHAMLAttr
 			}
-			if a.value, p, ok = hamlQuoted(s, p+2); !ok {
+			if a.value, p, ok = hamlQuoted(s, p+2, s[p+1]); !ok {
 				return nil, p, errHAMLAttr
 			}
 			a.boolean = false
 		}
-		if p >= len(s) || s[p] != ' ' && s[p] != '\t' && s[p] != ')' {
+		if p < len(s) && s[p] != ' ' && s[p] != '\t' && s[p] != ')' {
 			return nil, p, errHAMLAttr
 		}
 		attrs = append(attrs, a)
 	}
 }
 
-// hamlQuoted reads a double-quoted string from s at p, past the opening quote. \" becomes
-// &quot; and \\ a backslash; inside {{ }} everything is copied as is, quotes included.
-func hamlQuoted(s string, p int) (string, int, bool) {
+// hamlQuoted reads a string quoted with q (' or ") from s at p, past the opening quote, for a
+// double-quoted attribute: \" and " become &quot;, \' a quote and \\ a backslash; inside {{ }}
+// everything is copied as is, quotes included.
+func hamlQuoted(s string, p int, q byte) (string, int, bool) {
 	var b strings.Builder
 	depth := 0
 	for p < len(s) {
-		switch {
+		switch c := s[p]; {
 		case strings.HasPrefix(s[p:], "{{"):
 			depth++
 			b.WriteString("{{")
@@ -352,18 +429,22 @@ func hamlQuoted(s string, p int) (string, int, bool) {
 			b.WriteString("}}")
 			p += 2
 		case depth > 0:
-			b.WriteByte(s[p])
+			b.WriteByte(c)
 			p++
-		case s[p] == '\\' && p+1 < len(s) && s[p+1] == '"':
-			b.WriteString("&quot;")
-			p += 2
-		case s[p] == '\\' && p+1 < len(s) && s[p+1] == '\\':
-			b.WriteByte('\\')
-			p += 2
-		case s[p] == '"':
+		case c == q:
 			return b.String(), p + 1, true
+		case c == '\\' && p+1 < len(s) && (s[p+1] == '"' || s[p+1] == '\'' || s[p+1] == '\\'):
+			if s[p+1] == '"' {
+				b.WriteString("&quot;")
+			} else {
+				b.WriteByte(s[p+1])
+			}
+			p += 2
+		case c == '"':
+			b.WriteString("&quot;")
+			p++
 		default:
-			b.WriteByte(s[p])
+			b.WriteByte(c)
 			p++
 		}
 	}

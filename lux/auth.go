@@ -167,14 +167,17 @@ type challenge struct {
 }
 
 // resolveUser sets the request's user: dev impersonation from loopback, then the session login.
+// A request with an Authorization: Bearer header is a guest unless impersonating: the app
+// authenticates its token (c.SetUser), never the cookie, as such requests skip the CSRF check.
 // It returns false when it answered the request itself.
 func (a *App) resolveUser(c *Ctx) bool {
 	if a.users == nil {
 		return true
 	}
 	r := c.R
+	who, isBearer := bearer(r)
 	if ip, _ := c.edge(); a.Config.Dev() && ip.IsLoopback() {
-		if who, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		if isBearer {
 			u, err := a.lookupUser(c.Context(), strings.TrimSpace(who))
 			if err == nil && u == nil {
 				err = Unauthorized(fmt.Sprintf("unknown user %q", who))
@@ -208,7 +211,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 		}
 	}
 	var login sessionUser
-	if !c.sess.Get(userKey, &login) || login.Ref == "" {
+	if isBearer || !c.sess.Get(userKey, &login) || login.Ref == "" {
 		return true
 	}
 	u, err := a.cachedRow(c.Context(), a.users.s, login.Ref)
@@ -217,11 +220,16 @@ func (a *App) resolveUser(c *Ctx) bool {
 		return true
 	}
 	if u == nil || a.users.sessionVersion(u) != login.Ver {
-		c.sess.Delete(userKey) // user gone or logged out everywhere
+		c.sess.Clear() // user gone or logged out everywhere: as Logout
 		return true
 	}
 	c.setUser(login.Ref, u)
 	return true
+}
+
+// bearer is the token of the request's Authorization: Bearer header; ok is false without one.
+func bearer(r *http.Request) (token string, ok bool) {
+	return strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 func (a *App) lookupUser(ctx context.Context, who string) (Model, error) {
@@ -448,7 +456,7 @@ func (a *App) registerAuthActions() {
 		},
 	})
 	a.addAction(&action{
-		Spec: Spec{Name: "auth/logout", Summary: "Clears this browser's session cookie.", Public: true},
+		Spec: Spec{Name: "auth/logout", Summary: "Clears this browser's session: the login and everything else in it.", Public: true},
 		call: func(c *Ctx, _ map[string]json.RawMessage) (any, error) {
 			c.Logout()
 			return nil, nil

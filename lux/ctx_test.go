@@ -24,6 +24,9 @@ func varApp(t *testing.T) (*App, *User) {
 			if c.R.Header.Get("X-Block") != "" {
 				return Forbidden("blocked")
 			}
+			if c.R.Header.Get("X-Go") != "" {
+				return c.Redirect("/elsewhere")
+			}
 			return nil
 		})
 		a.Get("/page", func(c *Ctx) error {
@@ -87,6 +90,14 @@ func TestBeforeErrorAnswersTheRequest(t *testing.T) {
 	}
 }
 
+func TestBeforeThatAnswersSkipsRouting(t *testing.T) {
+	app, _ := varApp(t)
+	rec := get(app, "/page", "", "X-Go", "1")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/elsewhere" || strings.Contains(rec.Body.String(), "acme|") {
+		t.Errorf("route = %d %q %q", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+}
+
 func TestVarIsSharedAndFollowsLogin(t *testing.T) {
 	app, ann := varApp(t)
 	c := app.NewCtx(t.Context())
@@ -130,5 +141,41 @@ func TestSubdomain(t *testing.T) {
 		if got := (&Ctx{App: app, R: req}).Subdomain(); got != want {
 			t.Errorf("Subdomain() on %q = %q, want %q", host, got, want)
 		}
+	}
+}
+
+func TestHealthcheckSkipsBefore(t *testing.T) {
+	app, _ := varApp(t)
+	if rec := get(app, "/healthcheck", "", "X-Block", "1"); rec.Code != 200 || rec.Body.String() != "ok" {
+		t.Errorf("GET /healthcheck = %d %q", rec.Code, rec.Body)
+	}
+	req := httptest.NewRequest(http.MethodHead, "/healthcheck", nil)
+	req.Header.Set("X-Block", "1")
+	if status, _ := do(app, req); status != 200 {
+		t.Errorf("HEAD /healthcheck = %d", status)
+	}
+}
+
+func TestSetUser(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Before(func(c *Ctx) error {
+			if key, ok := strings.CutPrefix(c.R.Header.Get("Authorization"), "Key "); ok {
+				u, err := FindBy[User](AsSystem(c), "email", key)
+				if err != nil {
+					return Unauthorized("bad key")
+				}
+				c.SetUser(u)
+			}
+			return nil
+		})
+	})
+	createUser(t, app, "ann@example.com", "Ann")
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/me", nil)
+	req.Header.Set("Authorization", "Key ann@example.com")
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	data, _ := decode(t, rec.Body.String())["data"].(map[string]any)
+	if data["email"] != "ann@example.com" || rec.Header().Get("Set-Cookie") != "" {
+		t.Errorf("me = %s, Set-Cookie %q", rec.Body, rec.Header().Get("Set-Cookie"))
 	}
 }

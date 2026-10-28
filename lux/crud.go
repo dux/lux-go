@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -31,6 +32,9 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 		// update: null on a pointer field sets NULL; create needs no null, absent is NULL already
 		up := p
 		up.Nullable = f.goType.Kind() == reflect.Pointer && !f.required
+		if f.immutable {
+			up.Desc = strings.TrimPrefix(up.Desc+"; set on create, any other value fails", "; ")
+		}
 		updateParams = append(updateParams, up)
 		p.Required = f.required
 		createParams = append(createParams, p)

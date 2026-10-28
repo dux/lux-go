@@ -69,7 +69,12 @@ func (a *App) guide(base string) string {
 	line("")
 	line("* Every action is `POST /api/<group>/<action>` with `Content-Type: application/json` and one JSON object of params as the body. No params means an empty body (no Content-Type needed) or `{}`.")
 	line("* Unknown params are refused; `null` counts as absent, except for params typed `... or null` (nullable fields in `update`), where it clears the field.")
-	line("* Auth: the `%s` session cookie, set by signing in at `%s%s`. Actions marked `user` need it, `public` ones do not.", cfg.Auth.Cookie, base, cfg.Auth.Path)
+	if cfg.Auth.Path != "" {
+		line("* Auth: the `%s` session cookie, set by signing in at `%s%s`. Actions marked `user` need it, `public` ones do not.", cfg.Auth.Cookie, base, cfg.Auth.Path)
+	} else {
+		line("* Auth: the `%s` session cookie. Actions marked `user` need it, `public` ones do not.", cfg.Auth.Cookie)
+	}
+	line("* With the session cookie, send the session's CSRF token (the page's `<meta name=\"csrf-token\">`) as `X-CSRF-Token`; requests with an `Authorization: Bearer` header need none, and the session cookie does not log them in.")
 	if cfg.Dev() {
 		line("* Development only, from localhost: `Authorization: Bearer <email or ref>` acts as that user.")
 	}
@@ -86,7 +91,7 @@ func (a *App) guide(base string) string {
 	line("## Example")
 	line("")
 	line("```sh")
-	line("curl -s -X POST %s/api/auth/me -H 'Content-Type: application/json' -b '%s=...'", base, cfg.Auth.Cookie)
+	line("curl -s -X POST %s/api/auth/me -H 'Content-Type: application/json' -H 'X-CSRF-Token: ...' -b '%s=...'", base, cfg.Auth.Cookie)
 	line("```")
 	group := ""
 	for _, act := range a.catalog() {

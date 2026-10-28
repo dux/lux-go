@@ -8,50 +8,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func TestSessionCookie(t *testing.T) {
-	app := newApp(t, nil, nil)
-	sign := func(s session) string {
-		v, err := app.signValue("lux-session", s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	valid := sign(session{Ref: "abc", Exp: time.Now().Add(time.Hour).Unix()})
-	encoded, sig, _ := strings.Cut(valid, ".")
-	other := sign(session{Ref: "xyz", Exp: time.Now().Add(time.Hour).Unix()})
-	otherEncoded, _, _ := strings.Cut(other, ".")
-	stateSigned, _ := app.signValue("lux-auth-state", session{Ref: "abc", Exp: time.Now().Add(time.Hour).Unix()})
-	flipped := "A" + sig[1:]
-	if sig[0] == 'A' {
-		flipped = "B" + sig[1:]
-	}
-
-	for _, tc := range []struct {
-		name, value, want string
-	}{
-		{"round trip", valid, "abc"},
-		{"tampered payload", otherEncoded + "." + sig, ""},
-		{"tampered signature", encoded + "." + flipped, ""},
-		{"other purpose key", stateSigned, ""},
-		{"expired", sign(session{Ref: "abc", Exp: time.Now().Add(-time.Second).Unix()}), ""},
-		{"garbage", "nope", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.AddCookie(&http.Cookie{Name: "lux_session", Value: tc.value})
-			got, _ := app.session(req)
-			if got.Ref != tc.want {
-				t.Errorf("ref = %q, want %q", got.Ref, tc.want)
-			}
-		})
-	}
-}
 
 func authRequest(target, host string, cookies []*http.Cookie) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -77,7 +36,7 @@ func cookieNamed(res *http.Response, name string) *http.Cookie {
 	return nil
 }
 
-// start begins a sign-in and returns the state and the challenge cookie.
+// start begins a sign-in and returns the state and the session cookie holding the challenge.
 func start(t *testing.T, app *App, host string, cookies []*http.Cookie) (string, *http.Cookie) {
 	t.Helper()
 	res := authDo(app, authRequest("/authcog?redirect_to=/dash", host, cookies))
@@ -85,7 +44,7 @@ func start(t *testing.T, app *App, host string, cookies []*http.Cookie) (string,
 		t.Fatalf("start status = %d", res.StatusCode)
 	}
 	loc, _ := url.Parse(res.Header.Get("Location"))
-	return loc.Query().Get("state"), cookieNamed(res, stateCookie)
+	return loc.Query().Get("state"), cookieNamed(res, "lux_session")
 }
 
 func TestAuthStart(t *testing.T) {
@@ -95,14 +54,53 @@ func TestAuthStart(t *testing.T) {
 	if res.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "https://auth.authcog.com/d:app.lvh.me/p:3000/s:http?state=") {
 		t.Errorf("start = %d %q", res.StatusCode, loc)
 	}
-	if c := cookieNamed(res, stateCookie); c == nil || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
-		t.Errorf("state cookie = %+v", c)
+	if c := cookieNamed(res, "lux_session"); c == nil || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Errorf("session cookie = %+v", c)
 	}
 
 	for _, host := range []string{"evil.test", "lvh.me.evil.test:3000", "xlvh.me"} {
 		if res := authDo(app, authRequest("/authcog", host, nil)); res.StatusCode != http.StatusBadRequest {
 			t.Errorf("host %s: status %d, want 400", host, res.StatusCode)
 		}
+	}
+
+	app.Config.Auth.Realm = "http://auth.lvh.me:3000"
+	res = authDo(app, authRequest("/authcog", "app.lvh.me:3000", nil))
+	if loc := res.Header.Get("Location"); !strings.HasPrefix(loc, "http://auth.lvh.me:3000/d:app.lvh.me/p:3000/s:http?state=") {
+		t.Errorf("realm URL start = %q", loc)
+	}
+}
+
+func TestRealmURL(t *testing.T) {
+	q := url.Values{"user": {"h"}}
+	for realm, want := range map[string]string{
+		"auth.authcog.com":         "https://auth.authcog.com/d:lvh.me?user=h",
+		"auth.lvh.me:3000":         "https://auth.lvh.me:3000/d:lvh.me?user=h",
+		"http://auth.lvh.me:3000":  "http://auth.lvh.me:3000/d:lvh.me?user=h",
+		"https://auth.authcog.com": "https://auth.authcog.com/d:lvh.me?user=h",
+	} {
+		if got := realmURL(realm, "/d:lvh.me", q); got != want {
+			t.Errorf("realmURL(%q) = %q, want %q", realm, got, want)
+		}
+	}
+
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RequestURI()
+		_, _ = w.Write([]byte(`{"email":"ann@example.com","name":"Ann"}`))
+	}))
+	defer srv.Close()
+	p, err := exchangeProfile(t.Context(), srv.URL, "/d:lvh.me/p:3000/s:http", "hash1")
+	if err != nil || p.Email != "ann@example.com" || got != "/d:lvh.me/p:3000/s:http?user=hash1" {
+		t.Errorf("exchange over http = %+v, %v, request %q", p, err, got)
+	}
+}
+
+func TestAuthPathOff(t *testing.T) {
+	app := newApp(t, nil, nil)
+	app.Config.Auth.Path = ""
+	if res := authDo(app, authRequest("/authcog", "lvh.me:3000", nil)); res.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /authcog with auth.path off = %d, want 404", res.StatusCode)
 	}
 }
 
@@ -119,8 +117,8 @@ func TestAuthCallback(t *testing.T) {
 
 	// a wrong state is refused and keeps the pending challenges
 	res := authDo(app, authRequest("/authcog?callback=h&state=wrong", host, []*http.Cookie{cookie}))
-	if res.StatusCode != http.StatusBadRequest || cookieNamed(res, stateCookie) != nil {
-		t.Fatalf("wrong state: %d, cookie %v", res.StatusCode, cookieNamed(res, stateCookie))
+	if res.StatusCode != http.StatusBadRequest || cookieNamed(res, "lux_session") != nil {
+		t.Fatalf("wrong state: %d, cookie %v", res.StatusCode, cookieNamed(res, "lux_session"))
 	}
 
 	res = authDo(app, authRequest("/authcog?callback=hash1&state="+url.QueryEscape(state1), host, []*http.Cookie{cookie}))
@@ -136,12 +134,13 @@ func TestAuthCallback(t *testing.T) {
 	if err != nil || len(users) != 1 || users[0].Name != "Ann" || users[0].Avatar != "https://img/ann.png" {
 		t.Fatalf("user = %+v, %v", users, err)
 	}
-	if s, ok := app.session(authRequest("/", host, []*http.Cookie{sess})); !ok || s.Ref != users[0].Ref {
-		t.Errorf("session ref = %q, want %q", s.Ref, users[0].Ref)
+	var login sessionUser
+	if !sessionOf(app, sess).Get(userKey, &login) || login.Ref != users[0].Ref {
+		t.Errorf("session ref = %q, want %q", login.Ref, users[0].Ref)
 	}
 
 	// the spent challenge is gone, the other one still works
-	cookie = cookieNamed(res, stateCookie)
+	cookie = sess
 	if res := authDo(app, authRequest("/authcog?callback=hash1&state="+url.QueryEscape(state1), host, []*http.Cookie{cookie})); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("replayed state: %d, want 400", res.StatusCode)
 	}
@@ -211,18 +210,40 @@ func TestDevImpersonation(t *testing.T) {
 	}
 }
 
+// A Bearer request skips the CSRF check, so the session cookie must not log it in; other
+// Authorization schemes (Basic, which browsers send on their own) keep the cookie login.
+func TestBearerIgnoresSessionCookie(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Get("/who", func(c *Ctx) error { return c.Text(http.StatusOK, "user="+c.UserRef()) })
+	})
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	cookie := loginCookie(t, app, ann.Ref, 0)
+	for _, tc := range []struct{ auth, want string }{
+		{"", "user=" + ann.Ref},
+		{"Basic YW5uOnNlY3JldA==", "user=" + ann.Ref},
+		{"Bearer some-api-key", "user="},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/who", nil) // not localhost: no impersonation
+		req.AddCookie(cookie)
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		if _, body := do(app, req); body != tc.want {
+			t.Errorf("Authorization %q: %q, want %q", tc.auth, body, tc.want)
+		}
+	}
+}
+
 func TestSessionUserFromCache(t *testing.T) {
 	counter := &userQueryCounter{}
 	app := newApp(t, func(pc *pgxpool.Config) { pc.ConnConfig.Tracer = counter }, nil)
 	ann := createUser(t, app, "ann@example.com", "Ann")
-	value, err := app.signValue("lux-session", session{Ref: ann.Ref, Exp: time.Now().Add(time.Hour).Unix()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cookie := loginCookie(t, app, ann.Ref, 0)
 	me := func() (*http.Response, map[string]any) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/me", strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(&http.Cookie{Name: "lux_session", Value: value})
+		req.Header.Set("X-CSRF-Token", testCSRF)
+		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
 		app.Handler().ServeHTTP(rec, req)
 		data, _ := decode(t, rec.Body.String())["data"].(map[string]any)
@@ -295,15 +316,9 @@ func TestCachedRowRoundTrip(t *testing.T) {
 func TestLogoutAll(t *testing.T) {
 	app := newApp(t, nil, nil)
 	ann := createUser(t, app, "ann@example.com", "Ann")
-	cookie := func(ver int) *http.Cookie {
-		v, err := app.signValue("lux-session", session{Ref: ann.Ref, Ver: int64(ver), Exp: time.Now().Add(time.Hour).Unix()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &http.Cookie{Name: "lux_session", Value: v}
-	}
 	post := func(action string, c *http.Cookie) (*http.Response, map[string]any) {
 		req := httptest.NewRequest(http.MethodPost, "/api/"+action, nil)
+		req.Header.Set("X-CSRF-Token", testCSRF)
 		req.AddCookie(c)
 		rec := httptest.NewRecorder()
 		app.Handler().ServeHTTP(rec, req)
@@ -314,7 +329,7 @@ func TestLogoutAll(t *testing.T) {
 		}
 		return rec.Result(), data
 	}
-	laptop, phone := cookie(0), cookie(0)
+	laptop, phone := loginCookie(t, app, ann.Ref, 0), loginCookie(t, app, ann.Ref, 0)
 	if _, me := post("auth/me", phone); me["ref"] != ann.Ref {
 		t.Fatalf("phone before = %v", me)
 	}
@@ -328,7 +343,7 @@ func TestLogoutAll(t *testing.T) {
 	if c := cookieNamed(res, "lux_session"); c == nil || c.MaxAge >= 0 {
 		t.Errorf("phone cookie not cleared: %+v", c)
 	}
-	if _, me := post("auth/me", cookie(1)); me["ref"] != ann.Ref {
+	if _, me := post("auth/me", loginCookie(t, app, ann.Ref, 1)); me["ref"] != ann.Ref {
 		t.Errorf("new session after logout_all = %v", me)
 	}
 	if status, body := call(t, app, "ann@example.com", "user/update", `{"ref":"`+ann.Ref+`","session_version":0}`); status != 400 {

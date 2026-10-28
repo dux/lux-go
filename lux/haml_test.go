@@ -49,6 +49,32 @@ func TestCompileHAML(t *testing.T) {
 			"%a{title: \"{{printf \"%s\" .X}}\", alt: \"say \\\"hi\\\" \\\\o/\"} x",
 			"<a title=\"{{printf \"%s\" .X}}\" alt=\"say &quot;hi&quot; \\o/\">x</a>",
 		},
+		{
+			"javascript filter keeps lines, blank ones too",
+			"%div\n  :javascript\n    var a = {{.A}};\n\n    if (a) {\n      go()\n    }\n\n%p x",
+			"<div><script>\nvar a = {{.A}};\n\nif (a) {\n  go()\n}\n</script></div><p>x</p>",
+		},
+		{"css filter", ":css\n  .a { color: red }\n%p x", "<style>\n.a { color: red }\n</style><p>x</p>"},
+		{
+			"plain filter is text",
+			"%p\n  :plain\n    %b {{.X}}\n      - deeper\n  after",
+			"<p>%b {{.X}}\n  - deeper after</p>",
+		},
+		{"preserve filter", "%pre\n  :preserve\n    GET /a\n\n    GET /b", "<pre>GET /a\n\nGET /b</pre>"},
+		{
+			"multi-line ruby attrs",
+			"%a{href: \"/x\",\n   class: \"y\",\n   hidden: true} go\n%p z",
+			"<a class=\"y\" href=\"/x\" hidden>go</a><p>z</p>",
+		},
+		{"multi-line html attrs", "%a(href=\"/x\"\n  disabled)\n  go", "<a href=\"/x\" disabled>go</a>"},
+		{
+			"single quotes",
+			"%a{href: '/x', 'data-x': 'say \"hi\"', title: 'it\\'s'} go",
+			"<a href=\"/x\" data-x=\"say &quot;hi&quot;\" title=\"it's\">go</a>",
+		},
+		{"html attrs single quotes", "%a(href='/x' title='\"') go", "<a href=\"/x\" title=\"&quot;\">go</a>"},
+		{"number value", "%ui-icon{size: 14, x: -1.5} gear", "<ui-icon size=\"14\" x=\"-1.5\">gear</ui-icon>"},
+		{"tailwind variant classes", "%span.hidden.d:inline.hover:underline= .Name", "<span class=\"hidden d:inline hover:underline\">{{.Name}}</span>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := compileHAML(tc.src)
@@ -72,6 +98,8 @@ func TestCompileHAMLErrors(t *testing.T) {
 		{"unquoted ruby value", "%a{href: /x} go", "line 1: bad attribute syntax"},
 		{"unterminated string", "%a{href: \"/x} go", "line 1: bad attribute syntax"},
 		{"html value without quotes", "%a(href=/x) go", "line 1: bad attribute syntax"},
+		{"unknown filter", "%p\n  :ruby\n    x = 1", "line 2: unknown filter :ruby"},
+		{"attrs never closed", "%a{href: \"/x\",\n  class: \"y\"", "line 1: unclosed attribute list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := compileHAML(tc.src)

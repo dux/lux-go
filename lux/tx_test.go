@@ -83,3 +83,29 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 		t.Errorf("owner after commit = %v", got)
 	}
 }
+
+// A failed save inside lux.Tx rolls back its savepoint; when the caller goes on and the outer
+// transaction commits, the object holds state that was never saved and must not get a fresh
+// cache token, or a later Export would cache that state.
+func TestSavepointRollbackGivesNoFreshToken(t *testing.T) {
+	app := newApp(t, nil, registerNotes)
+	c := system(app)
+	n := &Note{Title: "Kept"}
+	if err := c.Create(n); err != nil {
+		t.Fatal(err)
+	}
+	loaded := n.record().epoch
+	err := Tx(c, func(c *Ctx) error {
+		n.Title = "fail after"
+		if err := c.Update(n); err == nil {
+			t.Error("update with failing AfterSave succeeded")
+		}
+		return nil // the caller ignores the failed update
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epoch := n.record().epoch; epoch != loaded {
+		t.Errorf("epoch after a rolled back update = %d, want %d", epoch, loaded)
+	}
+}

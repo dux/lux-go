@@ -3,6 +3,7 @@ package lux
 import (
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"os"
 	"reflect"
@@ -21,7 +22,7 @@ import (
 type Config struct {
 	Env    string `yaml:"-"`      // development | production | test
 	Host   string `yaml:"host"`   // public base URL, e.g. http://lvh.me:3000
-	Listen string `yaml:"listen"` // env PORT overrides to ":"+PORT
+	Listen string `yaml:"listen"` // env PORT overrides to "127.0.0.1:"+PORT
 	Secret string `yaml:"secret"` // >= 32 bytes; env SECRET overrides
 	Static string `yaml:"static"` // dir served at GET /; "" = off
 	Views  string `yaml:"views"`  // dir for c.Render, relative to the working dir
@@ -36,22 +37,37 @@ type Config struct {
 		TTL   time.Duration `yaml:"ttl"` // export entry TTL
 	} `yaml:"cache"`
 	Auth struct {
-		Realm      string        `yaml:"realm"`
-		Path       string        `yaml:"path"`
-		Hosts      []string      `yaml:"hosts"` // exact trusted hosts; empty = hostname of Host and its subdomains
-		Cookie     string        `yaml:"cookie"`
-		SessionTTL time.Duration `yaml:"session_ttl"`
+		Realm        string        `yaml:"realm"` // AuthCog host (https) or base URL, e.g. http://auth.lvh.me:3000
+		Path         string        `yaml:"path"`  // the sign-in route; "" = none
+		Hosts        []string      `yaml:"hosts"` // exact trusted hosts; empty = hostname of Host and its subdomains
+		Cookie       string        `yaml:"cookie"`
+		CookieDomain string        `yaml:"cookie_domain"` // session cookie Domain; "" = the request host only
+		SessionTTL   time.Duration `yaml:"session_ttl"`
 	} `yaml:"auth"`
 	API struct {
 		Docs bool `yaml:"docs"` // false -> GET /api and /api/openapi.json are 404
 	} `yaml:"api"`
+	Locale struct {
+		Default   string   `yaml:"default"`
+		Available []string `yaml:"available"` // URL prefixes /<lang>; empty = no detection
+		Dir       string   `yaml:"dir"`       // <dir>/<namespace>/<lang>.txt
+	} `yaml:"locale"`
+	Mail struct {
+		From string `yaml:"from"` // "AuthCog <bot@authcog.com>"
+		SMTP struct {
+			Host     string `yaml:"host"` // "" = write ./tmp/mail/*.html
+			Port     int    `yaml:"port"`
+			User     string `yaml:"user"`
+			Password string `yaml:"password"`
+		} `yaml:"smtp"`
+	} `yaml:"mail"`
 	// ExceptionsLog gets one JSON line per 500 in dboss's exceptions format; "" = off
 	ExceptionsLog string `yaml:"exceptions_log"`
 }
 
 // defaultConfig is merged under the file's default section, so an explicit ~ clears a default.
 const defaultConfig = `
-listen: ":3000"
+listen: 127.0.0.1:3000
 views: views
 exceptions_log: log/app.exceptions.log
 db:
@@ -68,6 +84,12 @@ auth:
   session_ttl: 720h
 api:
   docs: true
+locale:
+  default: en
+  dir: config/locales
+mail:
+  smtp:
+    port: 587
 `
 
 func (c *Config) luxConfig() *Config { return c }
@@ -142,7 +164,7 @@ func LoadConfig(target interface{ luxConfig() *Config }, path string) error {
 	}
 	cfg.Env = env
 	if v := os.Getenv("PORT"); v != "" {
-		cfg.Listen = ":" + v
+		cfg.Listen = "127.0.0.1:" + v
 	}
 	if v := os.Getenv("SECRET"); v != "" {
 		cfg.Secret = v
@@ -170,6 +192,16 @@ func (c *Config) check() error {
 	}
 	if c.Cache.MaxMB < 1 {
 		errs = append(errs, errors.New("config: cache.max_mb must be at least 1"))
+	}
+	if len(c.Locale.Available) > 0 && !contains(c.Locale.Available, c.Locale.Default) {
+		errs = append(errs, fmt.Errorf("config: locale.default %q must be one of locale.available", c.Locale.Default))
+	}
+	if c.Mail.From != "" {
+		if _, err := mail.ParseAddress(c.Mail.From); err != nil {
+			errs = append(errs, fmt.Errorf("config: mail.from %q: %v", c.Mail.From, err))
+		}
+	} else if c.Mail.SMTP.Host != "" {
+		errs = append(errs, errors.New("config: mail.from is required with mail.smtp.host"))
 	}
 	return errors.Join(errs...)
 }

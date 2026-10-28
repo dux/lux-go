@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	bunschema "github.com/uptrace/bun/schema"
 )
@@ -26,6 +27,7 @@ type Record struct {
 	CreatedAt  time.Time `bun:"created_at"`
 	UpdatedAt  time.Time `bun:"updated_at"`
 	CreatorRef string    `bun:"creator_ref"`
+	UpdaterRef string    `bun:"updater_ref"`
 
 	epoch uint64 // cache token taken before this object was read; see cache.Epoch
 }
@@ -55,29 +57,69 @@ type Validator interface {
 	Validate(c *Ctx) error
 }
 
+// BeforeSaver is optional; Create and Update run it after the policy, before validation, inside
+// the write's transaction: the place to normalize fields and fill defaults. op is Create or
+// Update; an error aborts the write.
+type BeforeSaver interface {
+	BeforeSave(c *Ctx, op Action) error
+}
+
+// AfterSaver is optional; Create and Update run it once the row is written, inside the write's
+// transaction: writes done with c join it, and an error rolls everything back. op is Create or
+// Update.
+type AfterSaver interface {
+	AfterSave(c *Ctx, op Action) error
+}
+
+// AfterDeleter is optional; Delete runs it once the row is deleted, inside the write's
+// transaction, like AfterSaver.
+type AfterDeleter interface {
+	AfterDelete(c *Ctx) error
+}
+
+// Index is a composite (or single column) index a model asks for with an Indexes method.
+// Migrate names it <table>_<col1>_<col2>_key when Unique, else <table>_<col1>_<col2>_idx.
+type Index struct {
+	Columns []string
+	Unique  bool
+}
+
+// Indexer is optional: the indexes a model needs besides its lux:"unique" and lux:"index" tags.
+//
+//	func (*Member) Indexes() []lux.Index {
+//		return []lux.Index{{Columns: []string{"user_ref", "realm_ref"}, Unique: true}}
+//	}
+type Indexer interface {
+	Indexes() []Index
+}
+
 type schema struct {
 	name, table string
 	typ         reflect.Type
 	fields      []field // in Bun's order: ref first
 	byColumn    map[string]*field
+	indexes     []Index           // from Indexer
+	uniques     map[string]string // unique index name -> the column a violation is reported on
+	immutable   bool              // some field is lux:"immutable"
 }
 
 type field struct {
-	name     string // Go field name
-	column   string
-	index    []int
-	goType   reflect.Type
-	sqlType  string
-	notNull  bool
-	def      string // SQL default for NOT NULL columns
-	record   bool
-	required bool
-	unique   bool
-	indexed  bool
-	email    bool
-	readonly bool
-	min, max *int
-	doc      string
+	name      string // Go field name
+	column    string
+	index     []int
+	goType    reflect.Type
+	sqlType   string
+	notNull   bool
+	def       string // SQL default for NOT NULL columns
+	record    bool
+	required  bool
+	unique    bool
+	indexed   bool
+	email     bool
+	readonly  bool
+	immutable bool
+	min, max  *int
+	doc       string
 }
 
 var modelName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -146,7 +188,7 @@ func Register[T any, PT interface {
 
 func buildSchema(t *bunschema.Table, name string) *schema {
 	typ := t.Type
-	s := &schema{name: name, table: t.Name, typ: typ, byColumn: map[string]*field{}}
+	s := &schema{name: name, table: t.Name, typ: typ, byColumn: map[string]*field{}, uniques: map[string]string{t.Name + "_pkey": "ref"}}
 	recordAt := -1
 	for i := range typ.NumField() {
 		if sf := typ.Field(i); sf.Anonymous && sf.Type == reflect.TypeFor[Record]() {
@@ -162,10 +204,53 @@ func buildSchema(t *bunschema.Table, name string) *schema {
 		s.fields = append(s.fields, f)
 	}
 	for i := range s.fields {
-		s.byColumn[s.fields[i].column] = &s.fields[i]
+		f := &s.fields[i]
+		s.byColumn[f.column] = f
+		s.immutable = s.immutable || f.immutable
+		if f.unique {
+			s.uniques[Index{Columns: []string{f.column}, Unique: true}.name(s.table)] = f.column
+		}
+	}
+	if ix, ok := reflect.New(typ).Interface().(Indexer); ok {
+		s.indexes = ix.Indexes()
+	}
+	for _, ix := range s.indexes {
+		if len(ix.Columns) == 0 {
+			panic(fmt.Sprintf("lux: %s.Indexes: an index needs columns", typ.Name()))
+		}
+		for _, col := range ix.Columns {
+			if _, ok := s.byColumn[col]; !ok {
+				panic(fmt.Sprintf("lux: %s.Indexes: no column %q", typ.Name(), col))
+			}
+		}
+		if ix.Unique {
+			// a violation is reported on the last column: providers(realm_ref, name) -> name
+			s.uniques[ix.name(s.table)] = ix.Columns[len(ix.Columns)-1]
+		}
 	}
 	return s
 }
+
+// name is the index's name on table: <table>_<col1>_<col2>_key when unique, else _idx, cut to
+// the 63 bytes Postgres keeps of a name, so a violation's constraint name matches it.
+func (ix Index) name(table string) string {
+	suffix := "_idx"
+	if ix.Unique {
+		suffix = "_key"
+	}
+	name := table + "_" + strings.Join(ix.Columns, "_") + suffix
+	if len(name) <= maxIdent {
+		return name
+	}
+	n := maxIdent
+	for !utf8.RuneStart(name[n]) {
+		n-- // Postgres does not split a character
+	}
+	return name[:n]
+}
+
+// maxIdent is the length in bytes Postgres cuts identifiers to.
+const maxIdent = 63
 
 var sqlTypes = map[reflect.Type][2]string{ // Go type -> SQL type, NOT NULL default
 	reflect.TypeFor[string]():         {"text", "''"},
@@ -213,6 +298,8 @@ func newField(model string, bf *bunschema.Field) field {
 				f.email = true
 			case key == "readonly" && !hasVal:
 				f.readonly = true
+			case key == "immutable" && !hasVal:
+				f.immutable = true
 			case (key == "min" || key == "max") && hasVal:
 				n, err := strconv.Atoi(val)
 				if err != nil {

@@ -1,6 +1,8 @@
 package lux
 
 import (
+	"context"
+	"html/template"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,14 +36,30 @@ func viewApp(t *testing.T) (*App, string) {
 		"nolayout/x.html":   "x",
 		"main/bad.haml":     "%h1 ok\n%p= .Nope",
 		"main/badhtml.html": "<h1>ok</h1>\n<p>{{.Nope}}</p>",
+		"layouts/bare.html": `<body data-x="{{shout "l"}}">{{.Content}}</body>`,
+		"layouts/md.md":     "# {{.Content}}",
+		"main/cards.haml":   "= shout \"p\"\n= partial \"shared/card\" .Var.title",
+		"shared/card.haml":  ".card\n  %b= shout .\n  = partial \"shared/inner\" .",
+		"shared/inner.html": "<i>{{.}}</i>",
+		"shared/note.md":    "**{{.}}**",
+		"main/note.html":    `{{partial "shared/note" .Var.title}}`,
+		"main/missing.html": `{{partial "shared/missing" .}}`,
 	})
 	app := newApp(t, nil, func(a *App) {
 		a.Config.Views = views
+		a.Funcs(template.FuncMap{"shout": func(s string) string { return s + "!" }})
 		a.Before(func(c *Ctx) error {
 			c.Var["title"] = "<T>"
 			return nil
 		})
 		a.Get("/v/{name...}", func(c *Ctx) error { return c.Render(c.Param("name")) })
+		a.Get("/in/{layout}/{name...}", func(c *Ctx) error {
+			layout := c.Param("layout")
+			if layout == "-" {
+				layout = ""
+			}
+			return c.RenderIn(layout, c.Param("name"))
+		})
 	})
 	return app, views
 }
@@ -66,12 +84,45 @@ func TestRenderErrors(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
 		{"main/dup", "view main/dup is ambiguous"},
 		{"main/nope", "view main/nope not found, looked for"},
-		{"main/h.haml", `view "main/h.haml" must be <layout>/<path> with no extension`},
+		{"main/h.haml", `view "main/h.haml" must be <dir>/<name> with no extension`},
 		{"nolayout/x", "view layouts/nolayout not found"},
+		{"main/missing", "view shared/missing not found"},
 	} {
 		if rec := get(app, "/v/"+tc.name, ""); rec.Code != 500 || !strings.Contains(rec.Body.String(), tc.want) {
 			t.Errorf("%s = %d %q, want a 500 with %q", tc.name, rec.Code, rec.Body, tc.want)
 		}
+	}
+}
+
+// Funcs reach pages, layouts and partials; partials nest and may be markdown.
+func TestRenderInAndPartials(t *testing.T) {
+	app, _ := viewApp(t)
+	card := `p! <div class="card"><b>&lt;T&gt;!</b><i>&lt;T&gt;</i></div>`
+	for _, tc := range []struct{ path, want string }{
+		{"/in/-/main/cards", card},
+		{"/in/bare/main/cards", `<body data-x="l!">` + card + `</body>`},
+		{"/in/main/main/h", "<main><h1>&lt;T&gt;</h1></main>"},
+		{"/in/-/main/note", "<p><strong>&lt;T&gt;</strong></p>\n"},
+	} {
+		if rec := get(app, tc.path, ""); rec.Code != 200 || rec.Body.String() != tc.want {
+			t.Errorf("%s = %d %q, want %q", tc.path, rec.Code, rec.Body, tc.want)
+		}
+	}
+	if rec := get(app, "/in/md/main/h", ""); rec.Code != 500 || !strings.Contains(rec.Body.String(), "layout md must be .html or .haml") {
+		t.Errorf("markdown layout = %d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestRenderStringOutsideARequest(t *testing.T) {
+	app, _ := viewApp(t)
+	c := app.NewCtx(context.Background())
+	c.Var["title"] = "Ana"
+	got, err := c.RenderString("bare", "main/cards")
+	if want := `<body data-x="l!">p! <div class="card"><b>Ana!</b><i>Ana</i></div></body>`; err != nil || got != want {
+		t.Errorf("RenderString = %q, %v; want %q", got, err, want)
+	}
+	if _, err := c.RenderString("", "main/nope"); err == nil || !strings.Contains(err.Error(), "view main/nope not found") {
+		t.Errorf("missing view = %v", err)
 	}
 }
 

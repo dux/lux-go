@@ -47,6 +47,7 @@ var errorCodes = []struct {
 	{"invalid_request", 400, "bad body or failed validation; `fields` maps each bad param to its problem"},
 	{"unauthorized", 401, "not logged in"},
 	{"forbidden", 403, "the policy refused the action, or a cross-origin request"},
+	{"csrf", 403, "a request with the session cookie lacks the session's `X-CSRF-Token` header"},
 	{"not_found", 404, "no such object"},
 	{"unknown_action", 404, "no such action"},
 	{"method_not_allowed", 405, "actions take POST only"},

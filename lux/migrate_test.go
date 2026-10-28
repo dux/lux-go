@@ -2,6 +2,8 @@ package lux
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -83,7 +85,7 @@ func TestMigrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cols := columns(t, pool)
-	if len(cols) != 5 || cols["ref"] != "text NO -" || cols["title"] != "text NO ''::text" || cols["created_at"] != "timestamp with time zone NO now()" {
+	if len(cols) != 6 || cols["ref"] != "text NO -" || cols["title"] != "text NO ''::text" || cols["created_at"] != "timestamp with time zone NO now()" || cols["updater_ref"] != "text NO ''::text" {
 		t.Errorf("v1 columns = %v", cols)
 	}
 	if _, ok := indexes(t, pool)["items_title_key"]; !ok {
@@ -110,7 +112,7 @@ func TestMigrate(t *testing.T) {
 			t.Errorf("column %s = %q, want %q", col, cols[col], want)
 		}
 	}
-	if len(cols) != 8 {
+	if len(cols) != 9 {
 		t.Errorf("columns = %v", cols)
 	}
 	if def := indexes(t, pool)["items_tags_idx"]; !strings.Contains(def, "USING gin") {
@@ -128,4 +130,114 @@ func TestMigrate(t *testing.T) {
 	if err := system(v2).Create(&itemV2{Title: "kept"}); err == nil || err.Error() != "title is already taken" {
 		t.Errorf("duplicate title err = %v", err)
 	}
+}
+
+type itemMember struct {
+	bun.BaseModel `bun:"table:items"`
+	Record
+	UserRef  string `bun:"user_ref"`
+	RealmRef string `bun:"realm_ref"`
+	Role     string `bun:"role"`
+}
+
+func (*itemMember) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*itemMember) Can(*Ctx, Action) error         { return nil }
+func (*itemMember) Indexes() []Index {
+	return []Index{
+		{Columns: []string{"user_ref", "realm_ref"}, Unique: true},
+		{Columns: []string{"realm_ref", "role"}},
+	}
+}
+
+func TestMigrateIndexes(t *testing.T) {
+	cfg := &Config{}
+	cfg.Cache.MaxMB = 1
+	app := openApp(t, cfg, testdb.Config(t))
+	Register[itemMember](app, "item")
+	for range 2 {
+		if err := app.Migrate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix := indexes(t, app.pool)
+	if def := ix["items_user_ref_realm_ref_key"]; !strings.Contains(def, "UNIQUE") || !strings.Contains(def, "(user_ref, realm_ref)") {
+		t.Errorf("unique index = %q", def)
+	}
+	if def := ix["items_realm_ref_role_idx"]; strings.Contains(def, "UNIQUE") || !strings.Contains(def, "(realm_ref, role)") {
+		t.Errorf("index = %q", def)
+	}
+
+	c := system(app)
+	if err := c.Create(&itemMember{UserRef: "u1", RealmRef: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(&itemMember{UserRef: "u1", RealmRef: "r2"}); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Create(&itemMember{UserRef: "u1", RealmRef: "r1"})
+	var e *Error
+	if !errors.As(err, &e) || e.Fields["realm_ref"] != "is already taken" {
+		t.Errorf("duplicate err = %v", err)
+	}
+}
+
+type providerLink struct {
+	bun.BaseModel `bun:"table:items"`
+	Record
+	OrganizationRef      string `bun:"organization_ref"`
+	ExternalIdentifier   string `bun:"external_identifier"`
+	IdentityProviderName string `bun:"identity_provider_name"`
+}
+
+func (*providerLink) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*providerLink) Can(*Ctx, Action) error         { return nil }
+func (*providerLink) Indexes() []Index {
+	return []Index{{Columns: []string{"organization_ref", "external_identifier", "identity_provider_name"}, Unique: true}}
+}
+
+// Postgres cuts names to 63 bytes, so a long index name is cut the same way, and a duplicate
+// on it is still a field error.
+func TestMigrateLongIndexName(t *testing.T) {
+	cfg := &Config{}
+	cfg.Cache.MaxMB = 1
+	app := openApp(t, cfg, testdb.Config(t))
+	Register[providerLink](app, "provider_link")
+	if err := app.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	name := "items_organization_ref_external_identifier_identity_provider_na"
+	if def := indexes(t, app.pool)[name]; !strings.Contains(def, "UNIQUE") {
+		t.Errorf("index %s = %q, have %v", name, def, indexes(t, app.pool))
+	}
+
+	c := system(app)
+	if err := c.Create(&providerLink{OrganizationRef: "o1", ExternalIdentifier: "x1", IdentityProviderName: "saml"}); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Create(&providerLink{OrganizationRef: "o1", ExternalIdentifier: "x1", IdentityProviderName: "saml"})
+	var e *Error
+	if !errors.As(err, &e) || e.Fields["identity_provider_name"] != "is already taken" {
+		t.Errorf("duplicate err = %v", err)
+	}
+}
+
+type badIndex struct {
+	bun.BaseModel `bun:"table:bad"`
+	Record
+}
+
+func (*badIndex) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*badIndex) Can(*Ctx, Action) error         { return nil }
+func (*badIndex) Indexes() []Index               { return []Index{{Columns: []string{"nope"}}} }
+
+func TestIndexesUnknownColumnPanics(t *testing.T) {
+	cfg := &Config{}
+	cfg.Cache.MaxMB = 1
+	app := openApp(t, cfg, testdb.Config(t))
+	defer func() {
+		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), `no column "nope"`) {
+			t.Errorf("panic = %v", p)
+		}
+	}()
+	Register[badIndex](app, "bad")
 }
