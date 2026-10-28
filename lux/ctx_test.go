@@ -114,3 +114,21 @@ func TestVarIsSharedAndFollowsLogin(t *testing.T) {
 		t.Errorf("after Logout current_user = %v, %v", v, ok)
 	}
 }
+
+func TestSubdomain(t *testing.T) {
+	app := &App{Config: &Config{Host: "http://lvh.me:3000"}}
+	for host, want := range map[string]string{
+		"acme.lvh.me:3000": "acme",
+		"a.b.lvh.me":       "a.b",
+		"ACME.LVH.ME.":     "acme",
+		"lvh.me:3000":      "",
+		"evil-lvh.me":      "",
+		"other.test":       "",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = host
+		if got := (&Ctx{App: app, R: req}).Subdomain(); got != want {
+			t.Errorf("Subdomain() on %q = %q, want %q", host, got, want)
+		}
+	}
+}

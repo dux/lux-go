@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"html/template"
+	"net"
 	"net/http"
+	"strings"
 )
 
 // Ctx is one request (or one job, see App.NewCtx) and the user it runs as.
@@ -24,6 +26,7 @@ type Ctx struct {
 	user    Model // loaded lazily from userRef when nil
 	system  bool
 	tx      *txState // set inside lux.Tx
+	sess    *Session // shared by copies; set per request, in memory for NewCtx
 }
 
 // setUser makes u the request's user, also as Var["current_user"].
@@ -43,6 +46,21 @@ func (c *Ctx) Context() context.Context {
 }
 
 func (c *Ctx) Param(name string) string { return c.R.PathValue(name) }
+
+// Subdomain is the request host in front of Config.Host's hostname: "acme" on
+// acme.lvh.me:3000, "" on the root host or a host outside it.
+func (c *Ctx) Subdomain() string {
+	host := c.R.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	sub, _ := strings.CutSuffix(host, "."+c.App.baseHost())
+	if sub == host {
+		return ""
+	}
+	return sub
+}
 
 // UserRef is the current user's ref, "" for guests.
 func (c *Ctx) UserRef() string { return c.userRef }

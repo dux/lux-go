@@ -2,9 +2,7 @@ package lux
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
@@ -44,7 +42,8 @@ func (us *userSource) sessionVersion(u Model) int64 {
 }
 
 const (
-	stateCookie     = "lux_auth_state"
+	userKey         = "_user" // session key of the login
+	authKey         = "_auth" // session key of the pending sign-ins
 	stateTTL        = 5 * time.Minute
 	maxChallenges   = 4
 	maxResponseSize = 1 << 20
@@ -110,28 +109,31 @@ func (c *Ctx) currentUser() Model {
 	return c.user
 }
 
-// Login sets the session cookie for user, signed with its current session_version.
+// Login logs user in on this browser: the session holds it with its current session_version, and
+// the CSRF token rotates.
 func (c *Ctx) Login(user Model) error {
 	us := c.App.users
 	if us == nil || c.App.schemaFor(user) != us.s {
 		panic("lux: Login needs the UseUsers model")
 	}
-	cfg := c.App.Config
-	exp := time.Now().Add(cfg.Auth.SessionTTL)
 	ref := user.record().Ref
-	value, err := c.App.signValue("lux-session", session{Ref: ref, Ver: us.sessionVersion(user), Exp: exp.Unix()})
-	if err != nil {
-		return err
-	}
-	http.SetCookie(c.W, &http.Cookie{Name: cfg.Auth.Cookie, Value: value, Path: "/", Expires: exp, MaxAge: int(cfg.Auth.SessionTTL.Seconds()), HttpOnly: true, Secure: Scheme(c.R) == "https", SameSite: http.SameSiteLaxMode})
+	s := c.Session()
+	s.Set(userKey, sessionUser{Ref: ref, Ver: us.sessionVersion(user)})
+	s.Set(csrfKey, randomToken())
 	c.setUser(ref, user)
 	return nil
 }
 
-// Logout clears this browser's session cookie.
+// Logout clears this browser's session, the login and everything else in it.
 func (c *Ctx) Logout() {
-	clearCookie(c.W, c.R, c.App.Config.Auth.Cookie)
+	c.Session().Clear()
 	c.setUser("", nil)
+}
+
+// SetUser makes user the request's user without touching the session, for requests that
+// authenticate themselves, such as an API key checked in app.Before.
+func (c *Ctx) SetUser(user Model) {
+	c.setUser(user.record().Ref, user)
 }
 
 // LogoutAll ends every session of the current user, on every device, by bumping its
@@ -157,12 +159,6 @@ func (c *Ctx) LogoutAll() error {
 	return nil
 }
 
-type session struct {
-	Ref string `json:"ref"`
-	Ver int64  `json:"ver"`
-	Exp int64  `json:"exp"`
-}
-
 type challenge struct {
 	State string `json:"state"`
 	Dest  string `json:"dest"`
@@ -170,62 +166,14 @@ type challenge struct {
 	Exp   int64  `json:"exp"`
 }
 
-func clearCookie(w http.ResponseWriter, r *http.Request, name string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, HttpOnly: true, Secure: Scheme(r) == "https", SameSite: http.SameSiteLaxMode})
-}
-
-func (a *App) mac(purpose, value string) []byte {
-	key := hmac.New(sha256.New, []byte(a.Config.Secret))
-	key.Write([]byte(purpose))
-	m := hmac.New(sha256.New, key.Sum(nil))
-	m.Write([]byte(value))
-	return m.Sum(nil)
-}
-
-// signValue is base64url(json(v)) + "." + base64url(hmac), keyed per purpose.
-func (a *App) signValue(purpose string, v any) (string, error) {
-	payload, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	encoded := base64.RawURLEncoding.EncodeToString(payload)
-	return encoded + "." + base64.RawURLEncoding.EncodeToString(a.mac(purpose, encoded)), nil
-}
-
-func (a *App) readSigned(purpose, value string, v any) bool {
-	encoded, sig, ok := strings.Cut(value, ".")
-	if !ok {
-		return false
-	}
-	actual, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil || !hmac.Equal(actual, a.mac(purpose, encoded)) {
-		return false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(encoded)
-	return err == nil && json.Unmarshal(payload, v) == nil
-}
-
-// session is the payload of a valid, unexpired session cookie.
-func (a *App) session(r *http.Request) (session, bool) {
-	cookie, err := r.Cookie(a.Config.Auth.Cookie)
-	if err != nil {
-		return session{}, false
-	}
-	var s session
-	if !a.readSigned("lux-session", cookie.Value, &s) || s.Ref == "" || s.Exp <= time.Now().Unix() {
-		return session{}, false
-	}
-	return s, true
-}
-
-// resolveUser sets the request's user: dev impersonation from loopback, then the session cookie.
+// resolveUser sets the request's user: dev impersonation from loopback, then the session login.
 // It returns false when it answered the request itself.
 func (a *App) resolveUser(c *Ctx) bool {
 	if a.users == nil {
 		return true
 	}
 	r := c.R
-	if a.Config.Dev() && isLoopback(r.RemoteAddr) {
+	if ip, _ := c.edge(); a.Config.Dev() && ip.IsLoopback() {
 		if who, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 			u, err := a.lookupUser(c.Context(), strings.TrimSpace(who))
 			if err == nil && u == nil {
@@ -235,7 +183,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 				a.fail(c, err)
 				return false
 			}
-			c.setUser(u.record().Ref, u)
+			c.SetUser(u)
 			return true
 		}
 		if who := r.URL.Query().Get("uref"); who != "" && r.Method == http.MethodGet {
@@ -259,20 +207,20 @@ func (a *App) resolveUser(c *Ctx) bool {
 			return false
 		}
 	}
-	sess, ok := a.session(r)
-	if !ok {
+	var login sessionUser
+	if !c.sess.Get(userKey, &login) || login.Ref == "" {
 		return true
 	}
-	u, err := a.cachedRow(c.Context(), a.users.s, sess.Ref)
+	u, err := a.cachedRow(c.Context(), a.users.s, login.Ref)
 	if err != nil {
-		slog.Error("lux: load session user", "ref", sess.Ref, "err", err)
+		slog.Error("lux: load session user", "ref", login.Ref, "err", err)
 		return true
 	}
-	if u == nil || a.users.sessionVersion(u) != sess.Ver {
-		clearCookie(c.W, r, a.Config.Auth.Cookie) // user gone or logged out everywhere
+	if u == nil || a.users.sessionVersion(u) != login.Ver {
+		c.sess.Delete(userKey) // user gone or logged out everywhere
 		return true
 	}
-	c.setUser(sess.Ref, u)
+	c.setUser(login.Ref, u)
 	return true
 }
 
@@ -280,24 +228,20 @@ func (a *App) lookupUser(ctx context.Context, who string) (Model, error) {
 	return loadOne(ctx, a.db, a.users.s, "lower(email) = lower(?) OR ref = ?", who, who)
 }
 
-func isLoopback(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
+// baseHost is Config.Host's lowercased hostname, "" if it doesn't parse.
+func (a *App) baseHost() string {
+	u, err := url.Parse(a.Config.Host)
 	if err != nil {
-		host = remoteAddr
+		return ""
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return strings.ToLower(u.Hostname())
 }
 
 func (a *App) trustedHost(host string) bool {
 	if len(a.Config.Auth.Hosts) > 0 {
 		return contains(a.Config.Auth.Hosts, host)
 	}
-	u, err := url.Parse(a.Config.Host)
-	if err != nil {
-		return false
-	}
-	own := strings.ToLower(u.Hostname())
+	own := a.baseHost()
 	return own != "" && (host == own || strings.HasSuffix(host, "."+own))
 }
 
@@ -312,11 +256,10 @@ func (a *App) serveAuthCog(c *Ctx) error {
 	return a.authFinish(c)
 }
 
-func (a *App) challenges(r *http.Request) []challenge {
+// challenges are the session's pending sign-ins that have not expired.
+func challenges(c *Ctx) []challenge {
 	var list []challenge
-	if cookie, err := r.Cookie(stateCookie); err == nil {
-		a.readSigned("lux-auth-state", cookie.Value, &list)
-	}
+	c.Session().Get(authKey, &list)
 	now := time.Now().Unix()
 	live := list[:0]
 	for _, ch := range list {
@@ -327,17 +270,12 @@ func (a *App) challenges(r *http.Request) []challenge {
 	return live
 }
 
-func (a *App) setChallenges(c *Ctx, list []challenge) error {
+func setChallenges(c *Ctx, list []challenge) {
 	if len(list) == 0 {
-		clearCookie(c.W, c.R, stateCookie)
-		return nil
+		c.Session().Delete(authKey)
+		return
 	}
-	value, err := a.signValue("lux-auth-state", list)
-	if err != nil {
-		return err
-	}
-	http.SetCookie(c.W, &http.Cookie{Name: stateCookie, Value: value, Path: "/", MaxAge: int(stateTTL.Seconds()), HttpOnly: true, Secure: Scheme(c.R) == "https", SameSite: http.SameSiteLaxMode})
-	return nil
+	c.Session().Set(authKey, list)
 }
 
 func (a *App) authStart(c *Ctx) error {
@@ -346,11 +284,8 @@ func (a *App) authStart(c *Ctx) error {
 	if err != nil {
 		return &Error{Status: http.StatusBadRequest, Code: "invalid_request", Message: "invalid authentication destination"}
 	}
-	state, err := randomToken()
-	if err != nil {
-		return err
-	}
-	list := append(a.challenges(r), challenge{
+	state := randomToken()
+	list := append(challenges(c), challenge{
 		State: state,
 		Dest:  dest,
 		To:    SafeRedirect(r.URL.Query().Get("redirect_to"), a.Config.Auth.Path),
@@ -359,17 +294,14 @@ func (a *App) authStart(c *Ctx) error {
 	if len(list) > maxChallenges {
 		list = list[len(list)-maxChallenges:]
 	}
-	if err := a.setChallenges(c, list); err != nil {
-		return err
-	}
-	login := url.URL{Scheme: "https", Host: a.Config.Auth.Realm, Path: dest, RawQuery: url.Values{"state": {state}}.Encode()}
-	return c.Redirect(login.String())
+	setChallenges(c, list)
+	return c.Redirect(realmURL(a.Config.Auth.Realm, dest, url.Values{"state": {state}}))
 }
 
 func (a *App) authFinish(c *Ctx) error {
 	r := c.R
 	state, callback := r.URL.Query().Get("state"), r.URL.Query().Get("callback")
-	list := a.challenges(r)
+	list := challenges(c)
 	at := -1
 	for i, ch := range list {
 		if state != "" && subtle.ConstantTimeCompare([]byte(state), []byte(ch.State)) == 1 {
@@ -380,9 +312,7 @@ func (a *App) authFinish(c *Ctx) error {
 		return &Error{Status: http.StatusBadRequest, Code: "invalid_request", Message: "invalid authentication callback"}
 	}
 	pending := list[at]
-	if err := a.setChallenges(c, append(list[:at:at], list[at+1:]...)); err != nil {
-		return err
-	}
+	setChallenges(c, append(list[:at:at], list[at+1:]...))
 	dest, err := Destination(r.Host, Scheme(r), a.trustedHost)
 	if err != nil || dest != pending.Dest {
 		return &Error{Status: http.StatusBadRequest, Code: "invalid_request", Message: "authentication destination changed"}
@@ -413,8 +343,7 @@ var authClient = &http.Client{
 }
 
 func exchangeProfile(ctx context.Context, realm, dest, callback string) (Profile, error) {
-	exchangeURL := url.URL{Scheme: "https", Host: realm, Path: dest, RawQuery: url.Values{"user": {callback}}.Encode()}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, exchangeURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realmURL(realm, dest, url.Values{"user": {callback}}), nil)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -437,12 +366,21 @@ func exchangeProfile(ctx context.Context, realm, dest, callback string) (Profile
 	return p, nil
 }
 
-func randomToken() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
+// realmURL is path on the AuthCog realm: a bare host is https, a base URL such as
+// http://auth.lvh.me:3000 keeps its scheme and port.
+func realmURL(realm, path string, query url.Values) string {
+	u := url.URL{Scheme: "https", Host: realm, Path: path, RawQuery: query.Encode()}
+	if base, err := url.Parse(realm); err == nil && base.Scheme != "" && base.Host != "" {
+		u.Scheme, u.Host = base.Scheme, base.Host
 	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+	return u.String()
+}
+
+// randomToken is 32 random bytes, base64url.
+func randomToken() string {
+	buf := make([]byte, 32)
+	_, _ = rand.Read(buf) // never fails; crypto/rand crashes the program instead
+	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
 // Destination is the AuthCog path that brings the browser back to where it started:

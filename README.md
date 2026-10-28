@@ -154,6 +154,7 @@ Outside production, requests from localhost may send `Authorization: Bearer <ema
 
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
+`c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host); branch on it instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
 
 ## Errors
 
