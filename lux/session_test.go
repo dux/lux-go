@@ -115,6 +115,18 @@ func TestSessionCookieWrite(t *testing.T) {
 	if c := cookieNamed(visit("/set?n=2", nil, "X-Forwarded-Proto", "https"), "lux_session"); c == nil || c.Domain != "lvh.me" || !c.Secure {
 		t.Errorf("cookie_domain over https: %+v", c)
 	}
+	// a host outside cookie_domain (a custom domain) gets a host-only cookie, the only kind a
+	// browser stores there, and no extra deletion cookie
+	req := authRequest("/set?n=2", "login.example.com", nil)
+	var own []*http.Cookie
+	for _, c := range authDo(app, req).Cookies() {
+		if c.Name == "lux_session" {
+			own = append(own, c)
+		}
+	}
+	if len(own) != 1 || own[0].Domain != "" || own[0].MaxAge <= 0 {
+		t.Errorf("cookie on a foreign host: %+v", own)
+	}
 
 	// an older host-only cookie comes first: the one that unseals is read, and every write also
 	// deletes the host-only one, so it cannot shadow the session or outlive a logout

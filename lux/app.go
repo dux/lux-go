@@ -52,8 +52,9 @@ type App struct {
 	mailSlots   chan struct{} // one per running background send
 	mailWG      sync.WaitGroup
 
-	aead       cipher.AEAD // seals the session cookie
-	csrfExempt []string    // path prefixes
+	aead         cipher.AEAD // seals the session cookie
+	csrfExempt   []string    // path prefixes
+	secretParams []string    // lowercased query param names the exceptions log masks
 
 	mu      sync.Mutex
 	started bool

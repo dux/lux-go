@@ -350,3 +350,28 @@ func TestLogoutAll(t *testing.T) {
 		t.Errorf("user/update session_version = %d %s", status, body)
 	}
 }
+
+func TestAuthActionOverride(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		API(a, Spec{Name: "auth/logout_all"}, func(c *Ctx, _ struct{}) (any, error) {
+			c.Logout()
+			return "this browser only", nil
+		})
+	})
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	laptop, phone := loginCookie(t, app, ann.Ref, 0), loginCookie(t, app, ann.Ref, 0)
+	post := func(action string, c *http.Cookie) map[string]any {
+		req := httptest.NewRequest(http.MethodPost, "/api/"+action, nil)
+		req.Header.Set("X-CSRF-Token", testCSRF)
+		req.AddCookie(c)
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		return decode(t, rec.Body.String())
+	}
+	if res := post("auth/logout_all", laptop); res["data"] != "this browser only" {
+		t.Fatalf("override not used: %v", res)
+	}
+	if me, _ := post("auth/me", phone)["data"].(map[string]any); me["ref"] != ann.Ref {
+		t.Errorf("phone after the app's logout_all = %v, want still signed in", me)
+	}
+}

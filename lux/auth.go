@@ -136,6 +136,15 @@ func (c *Ctx) SetUser(user Model) {
 	c.setUser(user.record().Ref, user)
 }
 
+// SessionUserRef is the ref the session cookie is logged in as, "" without a login. It differs
+// from UserRef on a request that authenticated itself (SetUser, Bearer), where lux does not load
+// the cookie's login.
+func (c *Ctx) SessionUserRef() string {
+	var login sessionUser
+	c.Session().Get(userKey, &login)
+	return login.Ref
+}
+
 // LogoutAll ends every session of the current user, on every device, by bumping its
 // session_version.
 func (c *Ctx) LogoutAll() error {
@@ -444,8 +453,10 @@ func Scheme(r *http.Request) string {
 	return "http"
 }
 
+// registerAuthActions adds the built-in auth actions under every name the app has not taken: an
+// app action of the same name (registered with API before the handler starts) replaces one.
 func (a *App) registerAuthActions() {
-	a.addAction(&action{
+	for _, act := range []*action{{
 		Spec: Spec{Name: "auth/me", Summary: "The logged-in user (full export), or null for guests.", Public: true},
 		call: func(c *Ctx, _ map[string]json.RawMessage) (any, error) {
 			u := c.currentUser()
@@ -454,18 +465,20 @@ func (a *App) registerAuthActions() {
 			}
 			return u.Export(c, true)
 		},
-	})
-	a.addAction(&action{
+	}, {
 		Spec: Spec{Name: "auth/logout", Summary: "Clears this browser's session: the login and everything else in it.", Public: true},
 		call: func(c *Ctx, _ map[string]json.RawMessage) (any, error) {
 			c.Logout()
 			return nil, nil
 		},
-	})
-	a.addAction(&action{
+	}, {
 		Spec: Spec{Name: "auth/logout_all", Summary: "Logs the current user out on every device, this one included."},
 		call: func(c *Ctx, _ map[string]json.RawMessage) (any, error) {
 			return nil, c.LogoutAll()
 		},
-	})
+	}} {
+		if _, taken := a.actions[act.Name]; !taken {
+			a.addAction(act)
+		}
+	}
 }

@@ -158,3 +158,13 @@ func TestExceptionsLog(t *testing.T) {
 		t.Errorf("partial record = %+v", recs[3])
 	}
 }
+
+func TestScrubURL(t *testing.T) {
+	a := &App{}
+	a.SecretParams("User", "user_hash")
+	got := a.scrubURL("https://x.test/cb?code=c1&state=s1&callback=k1&user=u1&USER_HASH=h1&username=n&q=x")
+	want := "https://x.test/cb?code=[FILTERED]&state=[FILTERED]&callback=[FILTERED]&user=[FILTERED]&USER_HASH=[FILTERED]&username=n&q=x"
+	if got != want {
+		t.Errorf("scrubURL =\n%s\nwant\n%s", got, want)
+	}
+}

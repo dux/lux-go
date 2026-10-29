@@ -222,8 +222,9 @@ The user model needs ``SessionVersion int `bun:"session_version" lux:"readonly"`
 `c.Logout()` clears the whole session, as does a request whose user is gone or was logged out everywhere.
 `c.SetUser(user)` makes user the request's user without touching the session, for requests that authenticate themselves (an API key checked in `app.Before`).
 A request with an `Authorization: Bearer` header is never logged in from the session cookie: it is a guest until the app checks its token and calls `c.SetUser`.
+`c.SessionUserRef()` is the ref the cookie is logged in as, so an app can tell such a request's user from the cookie's (e.g. before trusting session data).
 The session user is loaded through the cache, so a logged-in request normally runs no user query; updating or deleting the user drops that entry in every process.
-`auth/me`, `auth/logout` and `auth/logout_all` are built in.
+`auth/me`, `auth/logout` and `auth/logout_all` are built in; an app action of the same name, registered with `lux.API`, replaces the built-in one (e.g. a `logout_all` with the app's own rule).
 Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user.
 
 ## Sessions and CSRF
@@ -231,8 +232,9 @@ Outside production, requests from localhost (`c.IP()`) may send `Authorization: 
 `c.Session()` is a JSON map sealed with AES-256-GCM (key from `secret` through HKDF-SHA256) into the one `auth.cookie` cookie, which also holds the login and the CSRF token: `Get(key, &out)`, `GetString(key)`, `Set(key, v)`, `Delete(key)`, `Clear()`.
 A tampered, foreign or expired cookie reads as an empty session; of several cookies with the name, the first that unseals is used.
 A changed session goes out as `Set-Cookie` right before the response starts, or when the handler ends without writing; set it before writing the body.
-The cookie is `Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` over https, `Max-Age` `auth.session_ttl` (renewed on every change), and `Domain=auth.cookie_domain` when set.
-With `auth.cookie_domain`, every write also deletes a host-only cookie of the same name (left from before it was set), so it cannot shadow the session or survive a logout.
+The cookie is `Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` over https, `Max-Age` `auth.session_ttl` (renewed on every change), and `Domain=auth.cookie_domain` when the request host is that domain or one of its subdomains.
+Any other host (e.g. a custom domain pointed at the app) gets a host-only cookie, since a browser drops a cookie whose `Domain` does not match.
+With `auth.cookie_domain`, every write on a host under it also deletes a host-only cookie of the same name (left from before it was set), so it cannot shadow the session or survive a logout.
 The cookie holds about 4 KB, so keep the session small.
 On a context from `app.NewCtx` the session lives in memory only.
 
@@ -268,7 +270,8 @@ Route errors, `app.Before` errors, panics (routes and API actions alike) and unk
 
 Every 500 is logged with `slog` and appended to `exceptions_log` as one JSON line in the [dboss](https://github.com/dux/dboss) exceptions format (`uid`, `dump`, `message`, `user`, `ip`, `method`, `url`, `headers`, `description`, `tags`, `ts`).
 The error id is the first 8 characters of `uid`, the fingerprint dboss groups by: a panic's first app frame and panic type, or a returned error's route and message with numbers and quoted values masked.
-`url` and `Referer` have credential-like query params masked, and only a fixed set of headers is kept.
+`url` and `Referer` have credential-like query params masked (names containing `pass`, `token`, `secret`, `key`, `auth`, `sso`, `otp`, `card`, `cvv`, `code`, `state` or `callback`), and only a fixed set of headers is kept.
+`app.SecretParams("user", ...)` masks more param names (exact, case-insensitive).
 
 ## Context and server pages
 

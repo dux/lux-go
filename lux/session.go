@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -120,15 +122,17 @@ func (a *App) openSession(r *http.Request) *Session {
 }
 
 // writeSession sets the session cookie when the session changed: sealed for auth.session_ttl,
-// or deleted when the session is empty. With auth.cookie_domain it also deletes a host-only
-// cookie of the same name, which would otherwise keep a stale session.
+// or deleted when the session is empty. On a host under auth.cookie_domain the cookie is set
+// for that domain and an older host-only one is deleted, which would otherwise keep a stale
+// session; any other host (a custom domain) gets a host-only cookie, which browsers accept.
 func (a *App) writeSession(w http.ResponseWriter, r *http.Request, s *Session) {
 	if !s.changed {
 		return
 	}
 	s.changed = false
 	cfg := a.Config.Auth
-	cookie := &http.Cookie{Name: cfg.Cookie, Path: "/", Domain: cfg.CookieDomain, HttpOnly: true, Secure: Scheme(r) == "https", SameSite: http.SameSiteLaxMode}
+	domain := cookieDomainFor(r.Host, cfg.CookieDomain)
+	cookie := &http.Cookie{Name: cfg.Cookie, Path: "/", Domain: domain, HttpOnly: true, Secure: Scheme(r) == "https", SameSite: http.SameSiteLaxMode}
 	if len(s.values) == 0 {
 		if !s.cookie {
 			return
@@ -143,11 +147,27 @@ func (a *App) writeSession(w http.ResponseWriter, r *http.Request, s *Session) {
 		cookie.Value, cookie.MaxAge = value, int(cfg.SessionTTL.Seconds())
 	}
 	http.SetCookie(w, cookie)
-	if cfg.CookieDomain != "" {
+	if domain != "" {
 		hostOnly := *cookie
 		hostOnly.Domain, hostOnly.Value, hostOnly.MaxAge = "", "", -1
 		http.SetCookie(w, &hostOnly)
 	}
+}
+
+// cookieDomainFor is domain when host is it or one of its subdomains, else "" (host-only).
+func cookieDomainFor(host, domain string) string {
+	domain = strings.TrimPrefix(strings.ToLower(domain), ".")
+	if domain == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(host)
+	if host == domain || strings.HasSuffix(host, "."+domain) {
+		return domain
+	}
+	return ""
 }
 
 // seal is base64url(nonce + AES-GCM(json(p))).

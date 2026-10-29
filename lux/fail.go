@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,7 +176,7 @@ func (a *App) newException(c *Ctx, err error) *exception {
 		IP:          c.IP(),
 		Description: ex.route,
 		Method:      r.Method,
-		URL:         scrubURL(Scheme(r) + "://" + r.Host + r.URL.RequestURI()),
+		URL:         a.scrubURL(Scheme(r) + "://" + r.Host + r.URL.RequestURI()),
 		TS:          time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 	}
 	if ex.panic != nil {
@@ -187,7 +188,7 @@ func (a *App) newException(c *Ctx, err error) *exception {
 				ex.rec.Headers = map[string]string{}
 			}
 			if name == "Referer" {
-				v = scrubURL(v)
+				v = a.scrubURL(v)
 			}
 			ex.rec.Headers[name] = v
 		}
@@ -335,15 +336,27 @@ func logUser(c *Ctx) string {
 }
 
 var (
-	queryParamRe  = regexp.MustCompile(`(^|[?&])([^=&#?]+)=([^&#]*)`)
-	secretParamRe = regexp.MustCompile(`(?i)pass|token|secret|key|auth|sso|otp|card|cvv`)
+	queryParamRe = regexp.MustCompile(`(^|[?&])([^=&#?]+)=([^&#]*)`)
+	// secretParamRe also covers the single-use values of sign-in flows: an OAuth code and state,
+	// and an AuthCog callback
+	secretParamRe = regexp.MustCompile(`(?i)pass|token|secret|key|auth|sso|otp|card|cvv|code|state|callback`)
 )
 
-// scrubURL masks the values of query params whose name looks like a credential.
-func scrubURL(u string) string {
+// SecretParams adds query param names (exact, case-insensitive) whose values the exceptions log
+// masks, on top of the built-in credential-like names.
+func (a *App) SecretParams(names ...string) {
+	a.mustNotStart()
+	for _, n := range names {
+		a.secretParams = append(a.secretParams, strings.ToLower(n))
+	}
+}
+
+// scrubURL masks the values of query params whose name looks like a credential or is one of the
+// app's SecretParams.
+func (a *App) scrubURL(u string) string {
 	return queryParamRe.ReplaceAllStringFunc(u, func(m string) string {
 		p := queryParamRe.FindStringSubmatch(m)
-		if secretParamRe.MatchString(p[2]) {
+		if secretParamRe.MatchString(p[2]) || slices.Contains(a.secretParams, strings.ToLower(p[2])) {
 			return p[1] + p[2] + "=[FILTERED]"
 		}
 		return m
