@@ -30,6 +30,11 @@ func Forbidden(msg string) *Error {
 	return &Error{Status: http.StatusForbidden, Code: "forbidden", Message: msg}
 }
 
+// forbiddenField is a 403 on one field: a column the caller may not set.
+func forbiddenField(field, msg string) *Error {
+	return &Error{Status: http.StatusForbidden, Code: "forbidden", Message: field + " " + msg, Fields: map[string]string{field: msg}}
+}
+
 func NotFound(msg string) *Error {
 	return &Error{Status: http.StatusNotFound, Code: "not_found", Message: msg}
 }
@@ -46,7 +51,7 @@ var errorCodes = []struct {
 }{
 	{"invalid_request", 400, "bad body or failed validation; `fields` maps each bad param to its problem"},
 	{"unauthorized", 401, "not logged in"},
-	{"forbidden", 403, "the policy refused the action, or a cross-origin request"},
+	{"forbidden", 403, "the policy refused the action, or a cross-origin request; `fields` names a column the caller may not set"},
 	{"csrf", 403, "a request with the session cookie lacks the session's `X-CSRF-Token` header"},
 	{"not_found", 404, "no such object"},
 	{"unknown_action", 404, "no such action"},

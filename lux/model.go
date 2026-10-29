@@ -100,7 +100,6 @@ type schema struct {
 	byColumn    map[string]*field
 	indexes     []Index           // from Indexer
 	uniques     map[string]string // unique index name -> the column a violation is reported on
-	immutable   bool              // some field is lux:"immutable"
 }
 
 type field struct {
@@ -201,12 +200,13 @@ func buildSchema(t *bunschema.Table, name string) *schema {
 	for _, bf := range t.Fields {
 		f := newField(typ.Name(), bf)
 		f.record = len(bf.Index) > 1 && bf.Index[0] == recordAt
+		// lux owns the Record: ref, created_at and creator_ref never change, the update stamps it sets
+		f.immutable = f.immutable || f.record && f.column != "updated_at" && f.column != "updater_ref"
 		s.fields = append(s.fields, f)
 	}
 	for i := range s.fields {
 		f := &s.fields[i]
 		s.byColumn[f.column] = f
-		s.immutable = s.immutable || f.immutable
 		if f.unique {
 			s.uniques[Index{Columns: []string{f.column}, Unique: true}.name(s.table)] = f.column
 		}

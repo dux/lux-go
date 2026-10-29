@@ -234,16 +234,22 @@ func Load[T any, PT interface {
 	return out, nil
 }
 
-// Create inserts obj: a random ref unless one is set, timestamps, the creator (unless set) and the
-// updater, then the Create policy. In one transaction (a savepoint inside lux.Tx) it then runs
-// BeforeSave, validation, the insert and AfterSave.
+// Create inserts obj: a random ref, timestamps, the creator and the updater, then the Create
+// policy. In one transaction (a savepoint inside lux.Tx) it then asks the FieldPolicy and runs
+// BeforeSave, validation, the insert and AfterSave. Only a system context may preset the ref or
+// the creator.
 func (c *Ctx) Create(obj Model) error {
 	s := c.App.schemaFor(obj)
 	rec := obj.record()
 	if rec.Ref == "" {
 		rec.Ref = newRef()
+	} else if !c.system {
+		return forbiddenField("ref", "can't be set")
 	} else if !refPattern.MatchString(rec.Ref) {
 		return InvalidField("ref", "is invalid")
+	}
+	if rec.CreatorRef != "" && rec.CreatorRef != c.UserRef() && !c.system {
+		return forbiddenField("creator_ref", "can't be set")
 	}
 	rec.CreatedAt = now()
 	rec.UpdatedAt = rec.CreatedAt
@@ -254,17 +260,17 @@ func (c *Ctx) Create(obj Model) error {
 	if err := Authorize(c, obj, Create); err != nil {
 		return err
 	}
-	return c.save(s, obj, Create, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
+	return c.save(s, obj, Create, time.Time{}, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
 		return tx.NewInsert().Model(obj).Exec(ctx)
 	})
 }
 
 // Update saves every non-Record column of obj, updated_at, and the updater unless c has no user,
-// after the Update policy; like Create it runs BeforeSave, validation and AfterSave in one
-// transaction, and it refuses a change of a lux:"immutable" field. It invalidates obj's cache
-// entries in every process. obj must be loaded: when the row's updated_at no longer matches obj's,
-// someone else changed it and Update fails with a 409 conflict. On failure obj's Record is as
-// before.
+// after the Update policy; like Create it asks the FieldPolicy and runs BeforeSave, validation
+// and AfterSave in one transaction, and it refuses a change of a lux:"immutable" field or of
+// ref, created_at and creator_ref. It invalidates obj's cache entries in every process. obj must
+// be loaded: when the row's updated_at no longer matches obj's, someone else changed it and
+// Update fails with a 409 conflict. On failure obj's Record is as before.
 func (c *Ctx) Update(obj Model) error {
 	s := c.App.schemaFor(obj)
 	rec := obj.record()
@@ -285,7 +291,7 @@ func (c *Ctx) Update(obj Model) error {
 	if c.UserRef() != "" {
 		rec.UpdaterRef = c.UserRef()
 	}
-	err := c.save(s, obj, Update, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
+	err := c.save(s, obj, Update, saved.UpdatedAt, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
 		return tx.NewUpdate().Model(obj).Column(cols...).WherePK().Where("updated_at = ?", saved.UpdatedAt).Exec(ctx)
 	})
 	if err != nil {
@@ -301,16 +307,38 @@ func (c *Ctx) Delete(obj Model) error {
 	if err := Authorize(c, obj, Delete); err != nil {
 		return err
 	}
-	return c.save(s, obj, Delete, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
+	return c.save(s, obj, Delete, time.Time{}, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
 		return tx.NewDelete().Model(obj).WherePK().Exec(ctx)
 	})
 }
 
-// save runs one Create, Update or Delete of obj in lux.Tx, every step on the c bound to it:
-// BeforeSave, validation, stmt (see exec), AfterSave or AfterDelete. Any error rolls it all back.
-func (c *Ctx) save(s *schema, obj Model, op Action, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) error {
+// save runs one Create, Update or Delete of obj in lux.Tx, every step on the c bound to it: the
+// stored row of an update read FOR UPDATE (version is the updated_at obj was loaded with), the
+// FieldPolicy, BeforeSave, validation, stmt (see exec), AfterSave or AfterDelete. Any error
+// rolls it all back.
+func (c *Ctx) save(s *schema, obj Model, op Action, version time.Time, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) error {
 	return Tx(c, func(c *Ctx) error {
+		ref := obj.record().Ref
+		var old Model
+		if _, inv := obj.(Invalidator); op == Update || op == Delete && inv {
+			var err error
+			if old, err = c.stored(s, ref); err != nil {
+				return err
+			}
+		}
+		if op == Update {
+			if old == nil {
+				return NotFound(s.name + " not found")
+			}
+			// Bun writes times cut to the microsecond
+			if !old.record().UpdatedAt.Equal(version.Truncate(time.Microsecond)) {
+				return Conflict(s.name + " was changed by someone else; reload it and try again")
+			}
+		}
 		if op != Delete {
+			if err := s.authorizeFields(c, old, obj); err != nil {
+				return err
+			}
 			if h, ok := obj.(BeforeSaver); ok {
 				if err := h.BeforeSave(c, op); err != nil {
 					return err
@@ -321,8 +349,7 @@ func (c *Ctx) save(s *schema, obj Model, op Action, stmt func(ctx context.Contex
 			}
 			s.fillEmpty(obj)
 		}
-		ref := obj.record().Ref
-		keys, err := c.exec(s, ref, obj, op, op == Update, stmt)
+		keys, err := c.exec(s, ref, obj, old, op, op == Update, stmt)
 		if err != nil {
 			return err
 		}
@@ -344,12 +371,22 @@ func (c *Ctx) save(s *schema, obj Model, op Action, stmt func(ctx context.Contex
 	})
 }
 
+// stored is the row ref of s read FOR UPDATE in c's transaction, nil when there is none.
+func (c *Ctx) stored(s *schema, ref string) (Model, error) {
+	old := s.newObject()
+	err := c.tx.tx.NewSelect().Model(old).Where("?TableAlias.ref = ?", ref).For("UPDATE").Scan(c.Context())
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return old, err
+}
+
 // write runs stmt alone in lux.Tx, for a write with no object in memory; see exec.
 func (c *Ctx) write(s *schema, ref string, obj Model, op Action, conflict bool, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) ([]change, error) {
 	var keys []change
 	err := Tx(c, func(c *Ctx) error {
 		var err error
-		keys, err = c.exec(s, ref, obj, op, conflict, stmt)
+		keys, err = c.exec(s, ref, obj, nil, op, conflict, stmt)
 		return err
 	})
 	return keys, err
@@ -357,22 +394,12 @@ func (c *Ctx) write(s *schema, ref string, obj Model, op Action, conflict bool, 
 
 // exec runs stmt on s ref in c's transaction and tells every process to drop ref's entries and
 // those of the objects obj's Invalidates names (lux.Invalidator): for Create the new values, for
-// Update and Delete the stored row (read FOR UPDATE before stmt) and obj. It returns those
-// objects. An Update changing a lux:"immutable" field of the stored row fails. No row affected is
-// 404, or 409 with conflict when the row still exists.
-func (c *Ctx) exec(s *schema, ref string, obj Model, op Action, conflict bool, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) ([]change, error) {
+// Update and Delete also those of old, the stored row save read. It returns those objects. An
+// Update changing a lux:"immutable" field of old fails. No row affected is 404, or 409 with
+// conflict when the row still exists.
+func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bool, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) ([]change, error) {
 	ctx, tx := c.Context(), c.tx.tx
 	_, inv := obj.(Invalidator)
-	var old Model
-	if op != Create && obj != nil && (inv || op == Update && s.immutable) {
-		old = s.newObject()
-		err := tx.NewSelect().Model(old).Where("?TableAlias.ref = ?", ref).For("UPDATE").Scan(ctx)
-		if errors.Is(err, sql.ErrNoRows) {
-			old = nil
-		} else if err != nil {
-			return nil, err
-		}
-	}
 	if old != nil && op == Update {
 		if err := s.checkImmutable(old, obj); err != nil {
 			return nil, err

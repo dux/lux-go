@@ -70,6 +70,19 @@ Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the tabl
 A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Export` and `Can`.
 `lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
 `immutable` is set on create only: `c.Update` and the generated update fail with a field error `can't be changed` when its value differs from the stored row.
+lux owns the `Record`: `ref`, `created_at` and `creator_ref` are immutable on every model, only a system context presets `ref` or another user's `creator_ref` on create (else a 403 field error `can't be set`), and the stamps are always lux's.
+An optional `CanSet(c, column string) error` (`lux.FieldPolicy`) limits who sets a column, after `Can` allowed the write: `c.Create` asks about each column it sets, `c.Update` about each that differs from the stored row, and a refusal is a 403 field error with its message.
+Every column `CanSet` does not refuse is allowed; Record and `readonly` columns are never asked, nor a system context.
+
+```go
+func (u *User) CanSet(c *lux.Ctx, column string) error {
+	if column == "is_locked" && !isAdmin(c) {
+		return errors.New("is for administrators only")
+	}
+	return nil
+}
+```
+
 A pointer field is nullable; every other field is `NOT NULL` with a default.
 
 ```go
@@ -108,11 +121,11 @@ err := c.DB().NewSelect().Model(&todos).
 Every scan is UTC, and every scanned row carries the cache token taken before its query, so exports built from plain Bun reads are cached safely.
 Connections run with `TimeZone=UTC`, so `timestamp` columns of an existing database hold UTC too.
 lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through the cache, with the Read policy), and `c.Create(obj)`, `c.Update(obj)`, `c.Delete(obj)` (refs, timestamps, policies, validation, hooks, cache invalidation in every process).
-`c.Create` sets `creator_ref` unless it is set, and `updater_ref`, to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
+`c.Create` sets `creator_ref` (unless a system context preset it) and `updater_ref` to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
 
-Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
+Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
 The hooks are optional model methods; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
 
 ```go
@@ -158,7 +171,8 @@ if n > 5 {
 
 `Can(c, action)` answers `lux.Read`, `lux.Create`, `lux.Update` and `lux.Delete`.
 `Find` checks Read, `Create` checks Create, the generated update checks Update before and after assigning params, `Delete` checks Delete.
-Queries with `c.DB()` and `lux.Page` check nothing: their conditions scope the list.
+`CanSet(c, column)` is the per-column rule under `Can`, asked by `c.Create` and `c.Update` (see [Models](#models)).
+`Scope(c, q)` is Read for a list: the generated `<name>/list` applies it, and an app's own list queries should too, since queries with `c.DB()` and `lux.Page` check nothing: their conditions scope the list.
 `lux.AsSystem(c)` skips policies, for seeds, jobs and the sign-in callback; `app.NewCtx(ctx)` gives a context outside a request.
 
 ## Exports
@@ -179,6 +193,7 @@ A value built from an object read before a concurrent write is returned but neve
 Every model gets `<name>/show`, `create`, `update` and `delete`, all for logged-in users.
 A model with a `Scope(c, q *bun.SelectQuery) *bun.SelectQuery` method also gets `<name>/list` (`limit`, `cursor`), restricted to the rows the scope selects.
 `lux.Register[User](app, "user", lux.Only("show", "update"))` keeps only the named actions.
+The generated `create` and `update` take every column but the Record and `readonly` ones, and save through `c.Create` and `c.Update`, so `immutable` and `CanSet` apply: a column the caller may not set fails with a 403 field error.
 The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
 In `update`, `null` on a pointer field clears it (`"due_at": null`); everywhere else `null` counts as absent.
 Custom actions take a params struct:

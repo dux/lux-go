@@ -327,6 +327,103 @@ func TestImmutable(t *testing.T) {
 	}
 }
 
+type Badge struct {
+	bun.BaseModel `bun:"table:badges"`
+	Record
+	Title  string `bun:"title"`
+	Pinned bool   `bun:"pinned"`
+}
+
+func (b *Badge) Export(*Ctx, bool) (any, error) { return map[string]string{"ref": b.Ref}, nil }
+func (*Badge) Can(*Ctx, Action) error           { return nil }
+
+// CanSet: only a system job pins a badge.
+func (*Badge) CanSet(_ *Ctx, column string) error {
+	if column == "pinned" {
+		return errors.New("is for moderators")
+	}
+	return nil
+}
+
+func wantForbiddenField(t *testing.T, err error, field, msg string) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusForbidden || e.Fields[field] != msg {
+		t.Errorf("err = %v, want 403 %s %s", err, field, msg)
+	}
+}
+
+// CanSet is asked about a column a create sets and an update changes, never for a system job.
+func TestFieldPolicy(t *testing.T) {
+	app := newApp(t, nil, func(a *App) { Register[Badge](a, "badge") })
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	c := as(app, ann)
+	wantForbiddenField(t, c.Create(&Badge{Title: "x", Pinned: true}), "pinned", "is for moderators")
+	b := &Badge{Title: "x"}
+	if err := c.Create(b); err != nil {
+		t.Fatal(err)
+	}
+	b.Pinned = true
+	wantForbiddenField(t, c.Update(b), "pinned", "is for moderators")
+	if err := system(app).Update(b); err != nil {
+		t.Fatal(err)
+	}
+	// an unchanged restricted column is not asked about
+	b.Title = "y"
+	if err := c.Update(b); err != nil {
+		t.Fatal(err)
+	}
+	code, body := call(t, app, ann.Email, "badge/update", `{"ref":"`+b.Ref+`","pinned":false}`)
+	if code != http.StatusForbidden || !strings.Contains(body, `"pinned":"is for moderators"`) {
+		t.Errorf("badge/update unpinning = %d %s", code, body)
+	}
+
+	// a stale copy is a conflict, not a refusal of the columns someone else changed
+	var stale Badge
+	if err := app.DB().NewSelect().Model(&stale).Where("ref = ?", b.Ref).Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b.Pinned = false
+	if err := system(app).Update(b); err != nil {
+		t.Fatal(err)
+	}
+	stale.Title = "z"
+	var e *Error
+	if err := c.Update(&stale); !errors.As(err, &e) || e.Status != http.StatusConflict {
+		t.Errorf("stale update err = %v, want 409", err)
+	}
+}
+
+// lux owns the Record: only a system job presets the ref or the creator, and nobody changes
+// ref, created_at or creator_ref.
+func TestRecordColumnsAreLuxOwned(t *testing.T) {
+	app := newApp(t, nil, registerNotes)
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	bob := createUser(t, app, "bob@example.com", "Bob")
+	c := as(app, ann)
+	wantForbiddenField(t, c.Create(&Note{Record: Record{Ref: "annpickedref0001"}, Title: "x"}), "ref", "can't be set")
+	wantForbiddenField(t, c.Create(&Note{Record: Record{CreatorRef: bob.Ref}, Title: "x"}), "creator_ref", "can't be set")
+	if err := system(app).Create(&Note{Record: Record{Ref: "seedref000000001", CreatorRef: bob.Ref}, Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	n := &Note{Title: "Note"}
+	if err := c.Create(n); err != nil {
+		t.Fatal(err)
+	}
+	var e *Error
+	for col, change := range map[string]func(){
+		"creator_ref": func() { n.CreatorRef = bob.Ref },
+		"created_at":  func() { n.CreatedAt = n.CreatedAt.Add(-time.Hour) },
+	} {
+		saved := n.Record
+		change()
+		if err := system(app).Update(n); !errors.As(err, &e) || e.Fields[col] != "can't be changed" {
+			t.Errorf("update changing %s err = %v", col, err)
+		}
+		n.Record = saved
+	}
+}
+
 // Bun writes times cut to the microsecond, so an immutable time read back equals the one still
 // in memory with its nanoseconds; rounding would see .345678700 as .345679.
 func TestSameValueTruncatesTimes(t *testing.T) {
