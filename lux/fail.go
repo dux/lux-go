@@ -72,13 +72,10 @@ func (a *App) fail(c *Ctx, err error) {
 
 // writeEnvelope writes {"ok":false,"error":{...}} with e's status.
 func writeEnvelope(w http.ResponseWriter, e *Error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(failure{Error: e})
+	body, _ := MarshalJSON(failure{Error: e})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(e.Status)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(body)
 }
 
 // panicError is a panic recovered by App.serve, with the stack from the panicking frame down.

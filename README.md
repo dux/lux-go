@@ -1,13 +1,15 @@
 # lux-go - Go web framework: AuthCog, Postgres models, JSON API
 
 Package `lux` (`github.com/dux/lux-go/lux`) gives a Go app AuthCog sign-in, Postgres models with auto-migrate on [Bun](https://bun.uptrace.dev), per-model policies, cached exporters and a POST-only JSON API with generated CRUD and docs.
-There is no frontend layer: anything that speaks the JSON API works.
+Any client that speaks the JSON API works; `assets/` holds the browser client the Fez apps bundle (see [Browser client](#browser-client)).
 A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example](#example)).
 
 | Path | What |
 | --- | --- |
 | `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
-| `lux/cache/` | the byte-bounded LRU cache behind every export |
+| `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
+| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
+| `assets/` | the browser client (see [Browser client](#browser-client)) |
 | `lux/internal/testdb/` | per-test Postgres schemas |
 | `example/` | the todo app |
 
@@ -124,6 +126,7 @@ lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through th
 `c.Create` sets `creator_ref` (unless a system context preset it) and `updater_ref` to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
+`lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access) and `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
 
 Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
 The hooks are optional model methods; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
@@ -147,6 +150,9 @@ func (m *Member) AfterDelete(c *lux.Ctx) error {
 Cache entries of the objects written inside drop when the outer transaction ends, committed or not.
 
 `lux.Page[T](c, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery)` returns one page, newest first, and the next cursor; the function adds the filters (`nil` = every row).
+
+`lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables (the `ui-table` Fez component): page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
+A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access check.
 
 ## Shared store
 
@@ -251,6 +257,7 @@ Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, form
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 `c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host); branch on it instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
 `GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
+`c.JSON(status, v)` writes `lux.MarshalJSON(v)`, the API envelope's encoding: `json.Marshal` without HTML escaping (`<`, `>` and `&` stay as they are).
 
 ## Errors
 
@@ -309,6 +316,9 @@ Templates are `html/template` with `c` as their data; the layout also gets the r
 {{with .Var.current_user}}{{.Name}} {{.Email}}{{else}}<a href="/authcog">Sign in</a>{{end}}
 <main>{{.Content}}</main>
 ```
+
+For [Fez](https://github.com/dux/fez) pjax, `c.RenderPage(layout, name)` answers the bare view to an XHR that is not a pjax navigation (dialogs, partial reloads) and to `?layout=false`, else the view in `layout`.
+Every layout around the `.pjax#main` container calls the built-in `{{pjaxLayout $ "main"}}` in its head: the meta tag tells fez which layout is mounted and the `X-Pjax-Layout` header which one a response carries, so a navigation into another layout loads as a full page.
 
 `.md` pages run the template first, then markdown (GFM, safe mode: raw HTML is dropped, so use `.haml` or `.html` for pages that need it).
 `.haml` is a small subset compiled to `html/template` source:
@@ -371,6 +381,43 @@ mail:
 `app.Mail(ctx, msg)` builds it (a bad address is returned) and sends in the background, at most 4 at a time, else inline; background errors go to `slog` and `app.Close()` waits for running sends.
 Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<time>-<subject>.html`, the envelope in a comment on top.
 Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
+
+## Helpers
+
+Subpackages for what most apps need next to the framework; none of them needs an `App`.
+
+| Package | What |
+| --- | --- |
+| `lux/random` | `String(n, alphabet)` (`random.Alnum` is `[A-Za-z0-9]`), `Hex(n)`, `URLSafe(n)`, from `crypto/rand` |
+| `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1` |
+| `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too), 3 redirects, 15s; `PublicAddr(ip)`; apps set `fetch.UserAgent` |
+| `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
+| `lux/cdn` | `Store{R2, Dir, Dev, Prefix}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post |
+| `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |
+| `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |
+| `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`) |
+
+An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and builds the `cdn.Store` value from it where it uploads.
+
+## Browser client
+
+`assets/` is the browser half of lux: plain script files an app bundles, never served by lux itself.
+
+* `core.js`: `Lux.csrf`, read from `<meta name="csrf-token">` on every access, so a pjax swap never leaves a stale token.
+* `dollar/`: the `$` DOM shim (`_dollar.js` first); `dollar_api.js` is `Api(path, params)`, the JSON API client, which sends `X-CSRF-Token` and returns a chain (`.info()`, `.done(fn)`, `.follow(path)`, `.close()`, see its header).
+* `lib/`: `app_helpers.js`, `country_codes.js` (`window.data.country_codes`) and `sortable.js` (SortableJS).
+
+The app provides the globals they call: `Fez` (the runtime), `Toast` (error and info toasts) and `Dialog` (`Api(...).close()`).
+Bundle them from the module directory Go builds against (`go list -m`, which follows a `replace`), so the client always matches the server; with rollup:
+
+```js
+const luxGoAssets = path.join(execSync("go list -m -f '{{.Dir}}' github.com/dux/lux-go", { encoding: 'utf8' }).trim(), 'assets')
+const luxGo = { name: 'lux-go', resolveId: (id) => id.startsWith('lux-go/') ? path.join(luxGoAssets, id.slice(7)) : null }
+// plugins: [luxGo, nodeResolve(...), ...], then in the entry:
+// import 'lux-go/core.js'
+// import 'lux-go/dollar/_dollar.js'
+// import 'lux-go/dollar/dollar_api.js'
+```
 
 ## Example
 

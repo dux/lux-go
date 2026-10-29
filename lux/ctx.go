@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -64,8 +65,9 @@ func (c *Ctx) Subdomain() string {
 // UserRef is the current user's ref, "" for guests.
 func (c *Ctx) UserRef() string { return c.userRef }
 
+// JSON answers v as JSON (MarshalJSON).
 func (c *Ctx) JSON(status int, v any) error {
-	body, err := json.Marshal(v)
+	body, err := MarshalJSON(v)
 	if err != nil {
 		return err
 	}
@@ -73,6 +75,18 @@ func (c *Ctx) JSON(status int, v any) error {
 	c.W.WriteHeader(status)
 	_, err = c.W.Write(body)
 	return err
+}
+
+// MarshalJSON is json.Marshal without HTML escaping (<, > and & stay as they are), as every lux
+// JSON response writes it.
+func MarshalJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 func (c *Ctx) Text(status int, s string) error {

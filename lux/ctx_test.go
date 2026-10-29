@@ -70,7 +70,7 @@ func TestVarInTemplatesAndActions(t *testing.T) {
 			}
 		})
 	}
-	if status, body := call(t, app, "", "util/org", ""); status != 200 || body != "{\"ok\":true,\"data\":\"acme\"}\n" {
+	if status, body := call(t, app, "", "util/org", ""); status != 200 || body != `{"ok":true,"data":"acme"}` {
 		t.Errorf("action = %d %s", status, body)
 	}
 	if rec := get(app, "/broken", ""); rec.Code != 500 || !strings.Contains(rec.Body.String(), "can't evaluate field Nope") || strings.Contains(rec.Body.String(), "before") {

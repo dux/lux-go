@@ -48,14 +48,14 @@ func TestCSRF(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"header, JSON body still read", jsonPost(withToken, "X-CSRF-Token", testCSRF), 200, `{"ok":true,"data":"hi"}` + "\n"},
+		{"header, JSON body still read", jsonPost(withToken, "X-CSRF-Token", testCSRF), 200, `{"ok":true,"data":"hi"}`},
 		{"form field", formPost("/form", withToken, url.Values{"_csrf": {testCSRF}, "name": {"ann"}}), 200, "ann"},
 		{"missing", jsonPost(withToken), 403, ""},
 		{"wrong", jsonPost(withToken, "X-CSRF-Token", "nope"), 403, ""},
 		{"wrong form field", formPost("/form", withToken, url.Values{"_csrf": {"nope"}}), 403, ""},
 		{"session without a token", jsonPost(noToken, "X-CSRF-Token", ""), 403, ""},
-		{"no session cookie", jsonPost(nil), 200, `{"ok":true,"data":"hi"}` + "\n"},
-		{"Bearer header", jsonPost(withToken, "Authorization", "Bearer ann@example.com"), 200, `{"ok":true,"data":"hi"}` + "\n"},
+		{"no session cookie", jsonPost(nil), 200, `{"ok":true,"data":"hi"}`},
+		{"Bearer header", jsonPost(withToken, "Authorization", "Bearer ann@example.com"), 200, `{"ok":true,"data":"hi"}`},
 		{"Basic header", jsonPost(withToken, "Authorization", "Basic YW5uOnNlY3JldA=="), 403, ""},
 		{"exempt prefix", formPost("/saml/acs/1", withToken, nil), 200, "acs"},
 	} {

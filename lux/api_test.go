@@ -69,7 +69,7 @@ func TestAPICreateShowUpdateDelete(t *testing.T) {
 	}
 
 	status, body = call(t, app, "bob@example.com", "project/delete", `{"ref":"`+ref+`"}`)
-	if status != 200 || body != "{\"ok\":true,\"data\":null}\n" {
+	if status != 200 || body != `{"ok":true,"data":null}` {
 		t.Errorf("delete = %d %q", status, body)
 	}
 	status, body = call(t, app, "bob@example.com", "project/show", `{"ref":"`+ref+`"}`)
@@ -142,7 +142,7 @@ func TestAPITransport(t *testing.T) {
 		return do(app, req)
 	}
 	if status, body := post("application/json; charset=utf-8", "http://lvh.me:3000", `{"text":"hi","times":2,"tags":["a"],"meta":{"k":1}}`); status != 200 ||
-		body != `{"ok":true,"data":{"text":"hi","times":2,"tags":["a"],"meta":{"k":1}}}`+"\n" {
+		body != `{"ok":true,"data":{"text":"hi","times":2,"tags":["a"],"meta":{"k":1}}}` {
 		t.Errorf("echo = %d %s", status, body)
 	}
 	if status, body := post("text/plain", "", `{"text":"hi"}`); status != 400 || errorOf(t, body)["message"] != "Content-Type must be application/json" {
@@ -314,7 +314,7 @@ func TestStaticFiles(t *testing.T) {
 			t.Errorf("%s %s = %d %q", tc.method, tc.path, status, body)
 		}
 	}
-	if status, body := call(t, app, "", "auth/me", ""); status != 200 || body != "{\"ok\":true,\"data\":null}\n" {
+	if status, body := call(t, app, "", "auth/me", ""); status != 200 || body != `{"ok":true,"data":null}` {
 		t.Errorf("api with static on = %d %s", status, body)
 	}
 }

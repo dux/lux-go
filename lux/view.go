@@ -84,7 +84,7 @@ func (a *App) parseView(name string) (*view, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	funcs := template.FuncMap{"partial": a.partial}
+	funcs := template.FuncMap{"partial": a.partial, "pjaxLayout": pjaxLayout}
 	maps.Copy(funcs, a.funcs)
 	t, err := template.New(path).Funcs(funcs).Parse(src)
 	if err != nil {

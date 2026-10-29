@@ -140,15 +140,13 @@ func (a *App) serveAction(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(envelope{OK: true, Data: data}); err != nil {
+	body, err := MarshalJSON(envelope{OK: true, Data: data})
+	if err != nil {
 		return err
 	}
 	c.W.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.W.WriteHeader(http.StatusOK)
-	_, _ = c.W.Write(buf.Bytes())
+	_, _ = c.W.Write(body)
 	return nil
 }
 
