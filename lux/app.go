@@ -56,6 +56,8 @@ type App struct {
 	csrfExempt   []string    // path prefixes
 	secretParams []string    // lowercased query param names the exceptions log masks
 
+	apiBefore []func(c *Ctx, name string, params APIParams) error // APIBefore hooks
+
 	mu      sync.Mutex
 	started bool
 	handler http.Handler

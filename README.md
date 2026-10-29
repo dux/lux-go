@@ -35,7 +35,9 @@ err = app.Run() // migrate, serve, graceful shutdown on SIGINT/SIGTERM
 `./config/config.yaml` has a `default:` section, deep-merged with the section named by `LUX_ENV` (`development` by default, or `production`, `test`).
 Maps merge per key, other values replace, and an explicit `~` clears a key.
 Unknown keys fail with the file line and a spelling hint.
-Env `PORT` (listens on `127.0.0.1:$PORT`), `SECRET` and `DB_URL` override the file.
+Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `127.0.0.1:$PORT`), `SECRET` and `DB_URL` override the file.
+`lux.LoadDotEnv()` (call it before `LoadConfig`) sets the `KEY=value` lines of `./.env` and `./.env.local` that the environment does not set; the real environment wins over `.env.local`, which wins over `.env`.
+`lux.ReadDotEnv()` returns those values without touching the environment.
 
 | key | default |
 | --- | --- |
@@ -99,6 +101,7 @@ type Project struct {
 
 Migrate creates tables, adds missing columns and creates indexes (GIN for arrays and maps).
 It never drops columns or changes types; a column the model lacks is logged.
+A field that turned into a pointer relaxes its column with `DROP NOT NULL`, and drops the default lux gave it as a non-pointer (`''`, `0`, `false`, ...) so a nil value stores NULL; a default the app set itself stays.
 An `Indexes() []lux.Index` method adds composite indexes, named `<table>_<col1>_<col2>_key` when unique, else `_idx`, cut to the 63 bytes Postgres keeps:
 
 ```go
@@ -160,6 +163,7 @@ A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access c
 `Get(ctx, key)` and `Take(ctx, key)` return `(value, ok, err)`; `Take` deletes the key in the same statement, so of concurrent callers exactly one gets it.
 `Set(ctx, key, value, ttl)` replaces the value and expiry, `Delete(ctx, key)` removes it.
 `Incr(ctx, key, ttl)` returns the new count; the ttl starts when the key is created and incrementing keeps it, so it is a fixed window.
+`IncrBy(ctx, key, n, ttl)` adds `n` the same way, for totals such as bytes per window; `n` 0 reads the total without changing it.
 Expired keys read as absent, and every 100th write deletes them.
 Calls never join `lux.Tx`, and a Postgres crash empties the table.
 
@@ -218,6 +222,18 @@ lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lu
 Calls are `POST /api/<group>/<action>` with `Content-Type: application/json` and one JSON object as the body; a call without params may send an empty body without a Content-Type.
 Answers are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","fields"}}`.
 `GET /api` is the guide (HTML in a browser, `?format=md` for markdown) and `GET /api/openapi.json` the OpenAPI 3.1 document.
+
+`app.APIBefore(func(c *lux.Ctx, name string, p lux.APIParams) error)` runs before every action, custom and generated, once its params passed the action's checks: `name` is `group/action` and `p` the body by param name (`p.String("project_ref")` reads a string param).
+An error refuses the call, so a rule about a param many actions share (may this user use the project it names?) lives in one place and the actions only narrow by it.
+
+```go
+app.APIBefore(func(c *lux.Ctx, name string, p lux.APIParams) error {
+	if ref := p.String("project_ref"); ref != "" && !memberOf(c, ref) {
+		return lux.Forbidden("not your project")
+	}
+	return nil
+})
+```
 
 ## Auth
 
@@ -320,6 +336,11 @@ Templates are `html/template` with `c` as their data; the layout also gets the r
 For [Fez](https://github.com/dux/fez) pjax, `c.RenderPage(layout, name)` answers the bare view to an XHR that is not a pjax navigation (dialogs, partial reloads) and to `?layout=false`, else the view in `layout`.
 Every layout around the `.pjax#main` container calls the built-in `{{pjaxLayout $ "main"}}` in its head: the meta tag tells fez which layout is mounted and the `X-Pjax-Layout` header which one a response carries, so a navigation into another layout loads as a full page.
 
+`c.CSPNonce()` is the request's Content-Security-Policy nonce: random, made on first use and the same for the whole request (kept in `c.Var["csp_nonce"]`, so copies of `c` share it).
+The app puts it in its policy header as `script-src 'nonce-<value>'`, and every inline script carries it: `<script nonce="{{cspNonce $}}">` in a page, layout or partial given `$`, and the HAML `:javascript` filter adds it by itself.
+A policy without `'unsafe-inline'` then runs only the scripts the server rendered for this response.
+Fez pjax keeps that on navigation: it runs a response's inline scripts only when they carry the nonce of the response's own policy header, as new `<script>` elements with the page's nonce (`import 'fez/csp'` with the fez bundler plugin also keeps component templates free of eval).
+
 `.md` pages run the template first, then markdown (GFM, safe mode: raw HTML is dropped, so use `.haml` or `.html` for pages that need it).
 `.haml` is a small subset compiled to `html/template` source:
 
@@ -339,7 +360,7 @@ Every layout around the `.pjax#main` container calls the built-in `{{pjaxLayout 
 \- a line starting with a dash
 ```
 
-Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:underline`), `.class` or `#id` alone for a `div`, `{ruby: "attrs", 'quoted-key': 'single', size: 14, flag: true}` or `(html="attrs" single='x' flag)` (both may continue on the next lines until they close), `%tag= expr`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#`, `\` and the filters `:javascript` (`<script>`), `:css` (`<style>`), `:plain` and `:preserve` (the indented lines as is, newlines kept); any other line is template text.
+Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:underline`), `.class` or `#id` alone for a `div`, `{ruby: "attrs", 'quoted-key': 'single', size: 14, flag: true}` or `(html="attrs" single='x' flag)` (both may continue on the next lines until they close), `%tag= expr`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#`, `\` and the filters `:javascript` (`<script nonce="{{cspNonce $}}">`), `:css` (`<style>`), `:plain` and `:preserve` (the indented lines as is, newlines kept); any other line is template text.
 Ruby code, `#{}` interpolation, `&=`/`!=`, `|` multiline, whitespace markers, nested `data: {}` hashes and other filters are not.
 Output has no whitespace between lines; a line after text (not a tag) gets one space, so two text lines stay two words.
 
@@ -390,7 +411,7 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | --- | --- |
 | `lux/random` | `String(n, alphabet)` (`random.Alnum` is `[A-Za-z0-9]`), `Hex(n)`, `URLSafe(n)`, from `crypto/rand` |
 | `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1` |
-| `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too), 3 redirects, 15s; `PublicAddr(ip)`; apps set `fetch.UserAgent` |
+| `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too; IPv6 prefixes that embed or translate IPv4, i.e. IPv4-compatible, SIIT, NAT64, 6to4 and Teredo, are refused), 3 redirects, 15s; `PublicAddr(ip)`; apps set `fetch.UserAgent` |
 | `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
 | `lux/cdn` | `Store{R2, Dir, Dev, Prefix}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post |
 | `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |

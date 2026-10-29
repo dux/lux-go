@@ -143,3 +143,20 @@ func TestKVIncr(t *testing.T) {
 		t.Errorf("expiry after restart in %v, want 2h", left)
 	}
 }
+
+func TestKVIncrBy(t *testing.T) {
+	app := newApp(t, nil, nil)
+	kv, ctx := app.KV(), context.Background()
+	for _, step := range []struct{ n, want int64 }{{0, 0}, {700, 700}, {300, 1000}, {0, 1000}} {
+		if total, err := kv.IncrBy(ctx, "bytes", step.n, time.Hour); err != nil || total != step.want {
+			t.Fatalf("IncrBy(%d) = %d %v, want %d", step.n, total, err, step.want)
+		}
+	}
+	if n, err := kv.Incr(ctx, "bytes", time.Hour); err != nil || n != 1001 {
+		t.Errorf("Incr after IncrBy = %d %v, want 1001", n, err)
+	}
+	expire(t, app, "bytes")
+	if total, err := kv.IncrBy(ctx, "bytes", 5, time.Hour); err != nil || total != 5 {
+		t.Errorf("IncrBy after expiry = %d %v, want 5", total, err)
+	}
+}

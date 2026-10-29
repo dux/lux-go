@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"fmt"
 	"html/template"
 	"io"
 	"maps"
@@ -74,4 +75,16 @@ func (c *Ctx) RenderString(layout, name string) (string, error) {
 type layoutData struct {
 	*Ctx
 	Content template.HTML
+}
+
+// pageCtx is the request of a template's page data ($): c in a page, layoutData in a layout.
+// fn names the template func asking, for the error.
+func pageCtx(data any, fn string) (*Ctx, error) {
+	switch d := data.(type) {
+	case *Ctx:
+		return d, nil
+	case layoutData:
+		return d.Ctx, nil
+	}
+	return nil, fmt.Errorf("lux: %s needs the page data ($), got %T", fn, data)
 }

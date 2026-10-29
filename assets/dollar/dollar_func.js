@@ -79,11 +79,11 @@ $.fn.reload = function (path, func) {
   const nodeId = ajaxNode.attr('id')
   ajaxNode.attr('path', path)
 
-  $.get(path, data => {
+  $.get(path, (data, xhr) => {
     const fresh = $(`<div>${data}</div>`)
     const html = nodeId ? fresh.find('#' + nodeId).html() : fresh.find('.ajax').html()
     if (html) data = html
-    ajaxNode.html($.parseScripts(data))
+    ajaxNode.html($.parseScripts(data, xhr))
     if (opts.pushState) history.pushState({}, '', path)
     if (func) func(data)
   })

@@ -32,12 +32,38 @@ func writeConfig(t *testing.T, body string) string {
 func loadTest(t *testing.T, env, body string) (*Config, error) {
 	t.Helper()
 	t.Setenv("LUX_ENV", env)
+	t.Setenv("HOST", "")
 	t.Setenv("PORT", "")
 	t.Setenv("SECRET", "")
 	t.Setenv("DB_URL", "")
 	var cfg Config
 	err := LoadConfig(&cfg, writeConfig(t, body))
 	return &cfg, err
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	write := func(name, body string) {
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".env", "# comment\n\nLUXT_A=env\nLUXT_B=env\nLUXT_C=env\nexport LUXT_D='quoted'\n")
+	write(".env.local", "LUXT_B=local\nLUXT_C=local\n")
+	t.Setenv("LUXT_C", "shell")
+	for _, k := range []string{"LUXT_A", "LUXT_B", "LUXT_D"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	if err := LoadDotEnv(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"LUXT_A": "env", "LUXT_B": "local", "LUXT_C": "shell", "LUXT_D": "quoted"}
+	for k, v := range want {
+		if got := os.Getenv(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
 }
 
 func TestLoadConfigMerge(t *testing.T) {
@@ -123,6 +149,7 @@ func TestLoadConfigErrors(t *testing.T) {
 
 func TestLoadConfigEnvOverrides(t *testing.T) {
 	t.Setenv("LUX_ENV", "test")
+	t.Setenv("HOST", "http://lvh.me:3104")
 	t.Setenv("SECRET", "from-env-from-env-from-env-from-env!")
 	t.Setenv("PORT", "4000")
 	t.Setenv("DB_URL", "postgres:///env")
@@ -130,7 +157,7 @@ func TestLoadConfigEnvOverrides(t *testing.T) {
 	if err := LoadConfig(&cfg, writeConfig(t, baseYAML)); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Secret != "from-env-from-env-from-env-from-env!" || cfg.Listen != "127.0.0.1:4000" || cfg.DB.URL != "postgres:///env" {
+	if cfg.Host != "http://lvh.me:3104" || cfg.Secret != "from-env-from-env-from-env-from-env!" || cfg.Listen != "127.0.0.1:4000" || cfg.DB.URL != "postgres:///env" {
 		t.Errorf("overrides: %+v", cfg)
 	}
 }

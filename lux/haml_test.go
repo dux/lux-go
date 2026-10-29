@@ -52,7 +52,7 @@ func TestCompileHAML(t *testing.T) {
 		{
 			"javascript filter keeps lines, blank ones too",
 			"%div\n  :javascript\n    var a = {{.A}};\n\n    if (a) {\n      go()\n    }\n\n%p x",
-			"<div><script>\nvar a = {{.A}};\n\nif (a) {\n  go()\n}\n</script></div><p>x</p>",
+			"<div><script nonce=\"{{cspNonce $}}\">\nvar a = {{.A}};\n\nif (a) {\n  go()\n}\n</script></div><p>x</p>",
 		},
 		{"css filter", ":css\n  .a { color: red }\n%p x", "<style>\n.a { color: red }\n</style><p>x</p>"},
 		{

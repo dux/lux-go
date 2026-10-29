@@ -1,9 +1,9 @@
 // $ static helpers ported from the apps' Zepto helpers, kept out of the
 // _dollar core so the base stays a thin Zepto-shaped shim.
-//   $.untilTrue(fn)        poll until truthy
-//   $.getStyle(url)        inject a remote stylesheet
-//   $.eval(fnOrStr, ...a)  run a function-or-fn-string handler
-//   $.parseScripts(html)   execute inline <script>s in an html string
+//   $.untilTrue(fn)             poll until truthy
+//   $.getStyle(url)             inject a remote stylesheet
+//   $.eval(fn, ...a)            run an optional handler function
+//   $.parseScripts(html, xhr)   run the inline <script>s of an ajax response
 
 const $ = window.$
 
@@ -33,31 +33,20 @@ $.getStyle = (url) => {
   document.head.appendChild(l)
 }
 
-// run a handler that may be a function or a fn-string ("(v)=>save(v)" or "doThing()"),
-// forwarding any extra args. used by fez components for ping/onchange/onsubmit props.
+// run a handler that may be missing, forwarding any extra args. Strings are not run: that
+// needs eval, which a Content-Security-Policy without 'unsafe-eval' refuses.
 $.eval = (fn, ...args) => {
-  if (!fn) return
-  if (typeof fn == 'string') fn = eval(`(${fn})`)
+  if (typeof fn == 'string') throw new Error(`$.eval: pass a function, not code (${fn.slice(0, 40)})`)
   if (typeof fn == 'function') return fn(...args)
 }
 
-// run inline <script>s in an html string (innerHTML won't execute them) and return
-// the html with those scripts neutralized; external (src) scripts are left untouched
-$.parseScripts = html => {
+// run the inline <script>s of an ajax response (innerHTML won't) and return the html without
+// them; external (src) scripts are left untouched. Fez runs them as <script> elements with the
+// page's CSP nonce, and on a page with a nonce only those carrying the nonce of the response's
+// own Content-Security-Policy header: pass the response's xhr.
+$.parseScripts = (html, xhr) => {
   const tmp = document.createElement('div')
   tmp.innerHTML = html
-  for (const script of tmp.getElementsByTagName('script')) {
-    if (script.getAttribute('src') || !script.textContent) continue
-    const type = script.getAttribute('type') || 'javascript'
-    if (type.indexOf('javascript') > -1) {
-      try {
-        new Function(script.textContent)()
-        script.textContent = '1;'
-      } catch (e) {
-        console.error(e)
-        alert(`JS error: ${e.message}`)
-      }
-    }
-  }
+  Fez.runScripts(tmp, xhr?.getResponseHeader('content-security-policy'))
   return tmp.innerHTML
 }

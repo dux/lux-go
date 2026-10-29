@@ -89,6 +89,26 @@ func API[P any](app *App, spec Spec, fn func(c *Ctx, p P) (any, error)) {
 	}})
 }
 
+// APIParams is an API call's body by param name, as APIBefore hooks get it.
+type APIParams map[string]json.RawMessage
+
+// String is the string param name, "" when absent or not a string.
+func (p APIParams) String(name string) string {
+	var s string
+	if json.Unmarshal(p[name], &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// APIBefore adds a hook that runs before every API action, custom and generated, once its params
+// passed the action's checks: name is "group/action". An error refuses the call. It is the one
+// place for a rule about a param every action shares, such as access to the object it names.
+func (a *App) APIBefore(h func(c *Ctx, name string, params APIParams) error) {
+	a.mustNotStart()
+	a.apiBefore = append(a.apiBefore, h)
+}
+
 // paramType maps a Go field type to its API type.
 func paramType(t reflect.Type) (string, bool) {
 	if t.Kind() == reflect.Pointer {
@@ -176,6 +196,11 @@ func (a *App) runAction(c *Ctx, act *action) (any, error) {
 	fields, err := readParams(c.W, r, act)
 	if err != nil {
 		return nil, err
+	}
+	for _, h := range a.apiBefore {
+		if err := h(c, act.Name, APIParams(fields)); err != nil {
+			return nil, err
+		}
 	}
 	return act.call(c, fields)
 }

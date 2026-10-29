@@ -201,6 +201,44 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+// APIBefore sees every action, generated ones too, after the param checks, and its error refuses
+// the call before the action runs.
+func TestAPIBefore(t *testing.T) {
+	var seen []string
+	ran := false
+	app := newApp(t, nil, func(a *App) {
+		API(a, Spec{Name: "util/echo", Summary: "Echoes.", Public: true}, func(c *Ctx, p echoParams) (any, error) {
+			ran = true
+			return p, nil
+		})
+		a.APIBefore(func(c *Ctx, name string, p APIParams) error {
+			seen = append(seen, name+":"+p.String("text"))
+			if p.String("text") == "secret" {
+				return Forbidden("not that one")
+			}
+			return nil
+		})
+	})
+	createUser(t, app, "ann@example.com", "Ann")
+
+	if status, body := call(t, app, "", "util/echo", `{"text":"secret"}`); status != 403 || errorOf(t, body)["message"] != "not that one" || ran {
+		t.Errorf("refused echo = %d %s, ran %v", status, body, ran)
+	}
+	if status, body := call(t, app, "", "util/echo", `{"text":"hi","times":2}`); status != 200 || !ran {
+		t.Errorf("echo = %d %s", status, body)
+	}
+	if status, _ := call(t, app, "", "util/echo", `{}`); status != 400 {
+		t.Errorf("echo without text = %d", status)
+	}
+	if status, _ := call(t, app, "ann@example.com", "project/show", `{"ref":"missing"}`); status != 404 {
+		t.Errorf("project/show = %d", status)
+	}
+	want := []string{"util/echo:secret", "util/echo:hi", "project/show:"}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("hook saw %v, want %v", seen, want)
+	}
+}
+
 func TestOnlyLimitsGeneratedActions(t *testing.T) {
 	app := newApp(t, nil, func(a *App) { Register[itemV1](a, "item", Only("show")) })
 	createUser(t, app, "ann@example.com", "Ann")

@@ -99,9 +99,49 @@ func (c *Config) Dev() bool { return c.Env != "production" }
 
 var envNames = []string{"development", "production", "test"}
 
+// ReadDotEnv parses ./.env, then ./.env.local (which wins): KEY=value lines, blank lines and
+// # comments skipped, an "export " prefix and surrounding quotes dropped. Missing files are fine.
+func ReadDotEnv() (map[string]string, error) {
+	vars := map[string]string{}
+	for _, path := range []string{".env", ".env.local"} {
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for line := range strings.Lines(string(raw)) {
+			line = strings.TrimSpace(line)
+			key, value, ok := strings.Cut(line, "=")
+			if !ok || strings.HasPrefix(line, "#") {
+				continue
+			}
+			key = strings.TrimSpace(strings.TrimPrefix(key, "export "))
+			vars[key] = strings.Trim(strings.TrimSpace(value), `"'`)
+		}
+	}
+	return vars, nil
+}
+
+// LoadDotEnv sets the ReadDotEnv vars the environment does not set already, so the real
+// environment wins over .env.local, which wins over .env. Call it before LoadConfig.
+func LoadDotEnv() error {
+	vars, err := ReadDotEnv()
+	if err != nil {
+		return err
+	}
+	for key, value := range vars {
+		if _, set := os.LookupEnv(key); !set {
+			os.Setenv(key, value)
+		}
+	}
+	return nil
+}
+
 // LoadConfig reads the YAML file at path into target: the default section, deep-merged with the
 // section named by LUX_ENV (maps merge per key, other values replace, ~ clears), then env
-// overrides PORT, SECRET and DB_URL.
+// overrides HOST, PORT, SECRET and DB_URL.
 func LoadConfig(target interface{ luxConfig() *Config }, path string) error {
 	env := os.Getenv("LUX_ENV")
 	if env == "" {
@@ -163,6 +203,9 @@ func LoadConfig(target interface{ luxConfig() *Config }, path string) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	cfg.Env = env
+	if v := os.Getenv("HOST"); v != "" {
+		cfg.Host = v
+	}
 	if v := os.Getenv("PORT"); v != "" {
 		cfg.Listen = "127.0.0.1:" + v
 	}

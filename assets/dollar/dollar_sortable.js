@@ -1,5 +1,6 @@
 // drag-to-reorder backed by SortableJS (lib/sortable.js), auto-persisted via Api.
 // the container needs data-api-path; each draggable child needs data-ref (or pass { target }).
+// target is an API path or a function getting the refs; done is a function.
 //   $.sortable('#board')
 //   $.sortable('.cards', { group: 'cards', handle: '.drag-handler', done: fn })
 //
@@ -19,7 +20,6 @@ const persist = node => {
   // drop the item from the persisted order, so surface the markup bug instead
   if (list.some(ref => !ref)) return console.warn('ui-sortable: every child needs a data-ref', node)
   if (typeof path == 'function') return path(list)
-  if (path[0] == '(') return eval(`(${path})`)(list)
   $.api(path, { refs: list }).topInfo().done(r => {
     $.pub('drag-end', r)
     node.sortableDone?.(r)
@@ -38,8 +38,7 @@ $.sortable = (selection, opts = {}) => {
   opts.onStart   ||= e => $.pub('drag-start', e)
   opts.onSort    ||= e => { save($(e.from)); if (e.from != e.to) save($(e.to)) }
 
-  let done = opts.done || (() => true)
-  if (typeof done == 'string') done = new Function(done)
+  const done = opts.done || (() => true)
 
   const nodes = $(selection)
   nodes.each((_, el) => {

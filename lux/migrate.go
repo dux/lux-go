@@ -11,7 +11,9 @@ import (
 )
 
 // migrate creates the table, adds missing columns and creates indexes (tags and Indexes). It never
-// drops columns or changes types; a column the model lacks is only logged.
+// drops columns or changes types; a column the model lacks is only logged. A NOT NULL column whose
+// field became a pointer drops NOT NULL, and the default lux gave it as a non-pointer (so nil
+// stores NULL); a default of the app's own choosing stays.
 func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 	table := pgx.Identifier{s.table}.Sanitize()
 	defs := make([]string, len(s.fields))
@@ -22,19 +24,35 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 		return err
 	}
 
-	rows, err := pool.Query(ctx, "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1", s.table)
+	rows, err := pool.Query(ctx, "SELECT column_name, is_nullable = 'YES', coalesce(column_default, '') FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1", s.table)
 	if err != nil {
 		return err
 	}
-	existing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	existing, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (column, error) {
+		var col column
+		return col, r.Scan(&col.name, &col.nullable, &col.def)
+	})
 	if err != nil {
 		return err
 	}
 	have := map[string]bool{}
 	for _, col := range existing {
-		have[col] = true
-		if _, ok := s.byColumn[col]; !ok {
-			slog.Warn("lux: column not in model", "table", s.table, "column", col)
+		have[col.name] = true
+		f, ok := s.byColumn[col.name]
+		if !ok {
+			slog.Warn("lux: column not in model", "table", s.table, "column", col.name)
+			continue
+		}
+		if !f.notNull && !col.nullable {
+			slog.Info("lux: drop not null", "table", s.table, "column", col.name)
+			name := pgx.Identifier{col.name}.Sanitize()
+			alter := "DROP NOT NULL"
+			if d := sqlTypes[f.goType.Elem()][1]; col.def == d || strings.HasPrefix(col.def, d+"::") {
+				alter += ", ALTER COLUMN " + name + " DROP DEFAULT"
+			}
+			if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s", table, name, alter)); err != nil {
+				return err
+			}
 		}
 	}
 	for i := range s.fields {
@@ -83,6 +101,13 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 		}
 	}
 	return nil
+}
+
+// column is an existing column of a migrated table.
+type column struct {
+	name     string
+	nullable bool
+	def      string // column_default, "" for none
 }
 
 func columnDef(f *field) string {

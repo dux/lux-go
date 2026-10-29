@@ -1,9 +1,6 @@
 package lux
 
-import (
-	"fmt"
-	"html/template"
-)
+import "html/template"
 
 // RenderPage answers a page for fez pjax: the bare view for an XHR that is not a pjax navigation
 // (dialogs, partial reloads) or for ?layout=false, else the view in layout. A pjax navigation
@@ -21,14 +18,9 @@ func (c *Ctx) RenderPage(layout, view string) error {
 // carries, so a navigation into another layout loads as a full page instead of morphing into the
 // wrong chrome.
 func pjaxLayout(data any, name string) (template.HTML, error) {
-	var c *Ctx
-	switch d := data.(type) {
-	case *Ctx:
-		c = d
-	case layoutData:
-		c = d.Ctx
-	default:
-		return "", fmt.Errorf("lux: pjaxLayout needs the page data ($), got %T", data)
+	c, err := pageCtx(data, "pjaxLayout")
+	if err != nil {
+		return "", err
 	}
 	c.W.Header().Set("X-Pjax-Layout", name)
 	return template.HTML(`<meta name="pjax-layout" content="` + template.HTMLEscapeString(name) + `" />`), nil

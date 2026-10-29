@@ -181,6 +181,61 @@ func TestMigrateIndexes(t *testing.T) {
 	}
 }
 
+type itemMemberV2 struct {
+	bun.BaseModel `bun:"table:items"`
+	Record
+	UserRef  *string `bun:"user_ref"`
+	RealmRef string  `bun:"realm_ref"`
+	Role     *string `bun:"role"`
+}
+
+func (*itemMemberV2) Export(*Ctx, bool) (any, error) { return nil, nil }
+func (*itemMemberV2) Can(*Ctx, Action) error         { return nil }
+func (*itemMemberV2) Indexes() []Index               { return (*itemMember)(nil).Indexes() }
+
+// A field that became a pointer makes its NOT NULL column nullable and drops the default lux gave
+// it, so a nil value stores NULL and rows without one do not collide on a unique index; a default
+// the app set itself stays.
+func TestMigrateDropsNotNull(t *testing.T) {
+	ctx := context.Background()
+	cfg := &Config{}
+	cfg.Cache.MaxMB = 1
+	pc := testdb.Config(t)
+	v1 := openApp(t, cfg, pc)
+	Register[itemMember](v1, "item")
+	if err := v1.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := system(v1).Create(&itemMember{UserRef: "u1", RealmRef: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v1.pool.Exec(ctx, "ALTER TABLE items ALTER COLUMN role SET DEFAULT 'member'"); err != nil {
+		t.Fatal(err)
+	}
+
+	v2 := openApp(t, cfg, pc)
+	Register[itemMemberV2](v2, "item")
+	for range 2 { // the second run is a no-op
+		if err := v2.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cols := columns(t, v1.pool)
+	if cols["user_ref"] != "text YES -" || cols["role"] != "text YES 'member'::text" || cols["realm_ref"] != "text NO ''::text" {
+		t.Errorf("columns = %v", cols)
+	}
+	c := system(v2)
+	for range 2 {
+		if err := c.Create(&itemMemberV2{RealmRef: "r1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nulls, err := c.DB().NewSelect().Model((*itemMemberV2)(nil)).Where("realm_ref = 'r1' AND user_ref IS NULL").Count(ctx)
+	if err != nil || nulls != 2 {
+		t.Errorf("rows with NULL user_ref = %d, %v", nulls, err)
+	}
+}
+
 type providerLink struct {
 	bun.BaseModel `bun:"table:items"`
 	Record

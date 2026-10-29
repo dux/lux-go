@@ -68,17 +68,23 @@ func (k *KV) Take(ctx context.Context, key string) (value []byte, ok bool, err e
 // at 1 and expires after ttl; incrementing keeps that expiry, so ttl is a fixed window. The value
 // is the count in decimal, as Get returns it.
 func (k *KV) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	var n int64
-	err := k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, '1', now() + make_interval(secs => $2))
+	return k.IncrBy(ctx, key, 1, ttl)
+}
+
+// IncrBy is Incr adding n: a missing or expired key starts at n, so a total such as bytes per
+// window is one statement too.
+func (k *KV) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
+	var total int64
+	err := k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, convert_to($3::bigint::text, 'UTF8'), now() + make_interval(secs => $2))
 		ON CONFLICT (key) DO UPDATE SET
-			value = CASE WHEN kv.expires_at > now() THEN convert_to((convert_from(kv.value, 'UTF8')::bigint + 1)::text, 'UTF8') ELSE excluded.value END,
+			value = CASE WHEN kv.expires_at > now() THEN convert_to((convert_from(kv.value, 'UTF8')::bigint + $3::bigint)::text, 'UTF8') ELSE excluded.value END,
 			expires_at = CASE WHEN kv.expires_at > now() THEN kv.expires_at ELSE excluded.expires_at END
-		RETURNING convert_from(value, 'UTF8')::bigint`, key, ttl.Seconds()).Scan(&n)
+		RETURNING convert_from(value, 'UTF8')::bigint`, key, ttl.Seconds(), n).Scan(&total)
 	if err != nil {
 		return 0, err
 	}
 	k.sweep(ctx)
-	return n, nil
+	return total, nil
 }
 
 // Delete removes key; a missing key is no error.

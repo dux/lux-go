@@ -44,8 +44,34 @@ func PublicAddr(ip net.IP) bool {
 		}
 		return true
 	}
-	// 64:ff9b::/96 NAT64 maps IPv4 behind it; 2002::/16 6to4 embeds one
-	return !(ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b) && !(ip[0] == 0x20 && ip[1] == 0x02)
+	if len(ip) != net.IPv6len {
+		return false
+	}
+	// Prefixes that embed or translate to an IPv4 address are refused outright, the embedded
+	// address could be internal: ::/96 IPv4-compatible, ::ffff:0:0:0/96 SIIT, 64:ff9b::/96 and
+	// 64:ff9b:1::/48 NAT64, 2002::/16 6to4, 2001::/32 Teredo.
+	switch {
+	case isZero(ip[:12]):
+		return false
+	case isZero(ip[:8]) && ip[8] == 0xff && ip[9] == 0xff && ip[10] == 0 && ip[11] == 0:
+		return false
+	case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b && (isZero(ip[4:12]) || ip[4] == 0 && ip[5] == 1):
+		return false
+	case ip[0] == 0x20 && ip[1] == 0x02:
+		return false
+	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0 && ip[3] == 0:
+		return false
+	}
+	return true
+}
+
+func isZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // dialer refuses non-public addresses on the resolved IP the socket is about to use, so a DNS

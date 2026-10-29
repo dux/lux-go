@@ -126,7 +126,8 @@ func compileHAML(src string) (string, error) {
 			content, i = hamlFilterBody(lines, i+1, indent)
 			switch name := strings.TrimSpace(body[1:]); name {
 			case "javascript":
-				out = "<script>\n" + strings.Join(content, "\n") + "\n</script>"
+				// the request's CSP nonce, so a policy without 'unsafe-inline' runs it
+				out = "<script nonce=\"{{cspNonce $}}\">\n" + strings.Join(content, "\n") + "\n</script>"
 			case "css":
 				out = "<style>\n" + strings.Join(content, "\n") + "\n</style>"
 			case "plain", "preserve":
