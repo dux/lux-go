@@ -401,6 +401,7 @@ mail:
 `app.SendMail(ctx, lux.Message{To, Subject, HTML})` sends one HTML mail and waits: over SMTP with STARTTLS when the server offers it and PLAIN auth when `user` is set (never in clear text, except to localhost).
 `app.Mail(ctx, msg)` builds it (a bad address is returned) and sends in the background, at most 4 at a time, else inline; background errors go to `slog` and `app.Close()` waits for running sends.
 Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<time>-<subject>.html`, the envelope in a comment on top.
+`Message.Inline` carries files in the mail for the HTML to show as `src="cid:<CID>"` (`lux.Inline{CID: "logo", Type: "image/png", Data: png}`): a reader that blocks remote images still shows them, and the development file has them as `data:` URLs.
 Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
 
 ## Helpers

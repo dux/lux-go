@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,15 @@ type Message struct {
 	To      string // "Ana <ana@example.com>" or a bare address
 	Subject string
 	HTML    string
+	Inline  []Inline // files the HTML shows as src="cid:<CID>"
+}
+
+// Inline is a file carried in the mail for its HTML to show, so it needs no fetch: a reader
+// that blocks remote images still shows it.
+type Inline struct {
+	CID  string // "logo" for src="cid:logo"
+	Type string // "image/png"
+	Data []byte
 }
 
 // mailSenders caps the background sends of App.Mail.
@@ -69,6 +79,16 @@ func (a *App) SendMail(ctx context.Context, msg Message) error {
 	return a.deliverMail(ctx, m)
 }
 
+// mailHTMLHead heads the HTML body: the whole message, or its part of a multipart one.
+const mailHTMLHead = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+
+// mailToken is a random Message-ID local part or multipart boundary.
+func mailToken() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 // builtMail is a message ready to deliver: envelope addresses and the RFC 5322 text.
 type builtMail struct {
 	msg      Message
@@ -91,8 +111,6 @@ func (a *App) buildMail(msg Message) (*builtMail, error) {
 		m.from = from.Address
 		head.WriteString("From: " + from.String() + "\r\n")
 	}
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
 	_, domain, _ := strings.Cut(m.from, "@")
 	if domain == "" {
 		domain = "localhost"
@@ -100,14 +118,32 @@ func (a *App) buildMail(msg Message) (*builtMail, error) {
 	head.WriteString("To: " + to.String() + "\r\n")
 	head.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject) + "\r\n")
 	head.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
-	head.WriteString("Message-ID: <" + hex.EncodeToString(id) + "@" + domain + ">\r\n")
-	head.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	head.WriteString("Message-ID: <" + mailToken() + "@" + domain + ">\r\nMIME-Version: 1.0\r\n")
 	var body bytes.Buffer
 	body.WriteString(head.String())
+	// with files the HTML is the root part of a multipart/related, each file a part after it
+	boundary := ""
+	if len(msg.Inline) > 0 {
+		boundary = mailToken()
+		body.WriteString("Content-Type: multipart/related; type=\"text/html\"; boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n")
+	}
+	body.WriteString(mailHTMLHead)
 	qp := quotedprintable.NewWriter(&body)
 	_, _ = qp.Write([]byte(msg.HTML))
 	if err := qp.Close(); err != nil {
 		return nil, err
+	}
+	for _, in := range msg.Inline {
+		body.WriteString("\r\n--" + boundary + "\r\nContent-Type: " + in.Type + "\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <" + in.CID + ">\r\nContent-Disposition: inline\r\n\r\n")
+		// MIME caps an encoded line at 76 characters
+		enc := base64.StdEncoding.EncodeToString(in.Data)
+		for ; len(enc) > 76; enc = enc[76:] {
+			body.WriteString(enc[:76] + "\r\n")
+		}
+		body.WriteString(enc)
+	}
+	if boundary != "" {
+		body.WriteString("\r\n--" + boundary + "--\r\n")
 	}
 	m.data = body.Bytes()
 	return m, nil
@@ -120,16 +156,21 @@ func (a *App) deliverMail(ctx context.Context, m *builtMail) error {
 	return a.smtpMail(ctx, m)
 }
 
-// writeMail is development delivery: the HTML with the envelope in a comment on top.
+// writeMail is development delivery: the HTML with the envelope in a comment on top, its
+// cid: files as data: URLs so a browser shows them.
 func (a *App) writeMail(m *builtMail) error {
 	dir := filepath.Join("tmp", "mail")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	name := time.Now().Format("20060102-150405.000000") + "-" + mailSlug(m.msg.Subject) + ".html"
+	html := m.msg.HTML
+	for _, in := range m.msg.Inline {
+		html = strings.ReplaceAll(html, "cid:"+in.CID, "data:"+in.Type+";base64,"+base64.StdEncoding.EncodeToString(in.Data))
+	}
 	head := fmt.Sprintf("<!--\nFrom: %s\nTo: %s\nSubject: %s\n-->\n", a.Config.Mail.From, m.msg.To, m.msg.Subject)
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(head+m.msg.HTML), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(head+html), 0o644); err != nil {
 		return err
 	}
 	slog.Info("lux: mail written", "to", m.msg.To, "path", path)

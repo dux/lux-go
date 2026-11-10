@@ -1,10 +1,12 @@
 package lux
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"io"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
@@ -172,6 +174,73 @@ func TestMailSMTP(t *testing.T) {
 	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
 	if err != nil || string(body) != html+"\n" {
 		t.Errorf("body = %q, %v", body, err)
+	}
+}
+
+// With Inline files the mail is multipart/related: the HTML first, then each file as the part
+// its cid: names. The development file shows them as data: URLs.
+func TestMailInline(t *testing.T) {
+	app := newApp(t, nil, nil)
+	t.Chdir(t.TempDir())
+	app.Config.Mail.From = "AuthCog <bot@authcog.com>"
+	png := bytes.Repeat([]byte{0x89, 'P', 0, 0xff}, 50)
+	html := `<img src="cid:logo">ćao`
+	msg := Message{To: "ana@example.com", Subject: "Logo", HTML: html, Inline: []Inline{{CID: "logo", Type: "image/png", Data: png}}}
+	m, err := app.buildMail(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := mail.ReadMessage(bytes.NewReader(m.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/related" || params["type"] != "text/html" {
+		t.Fatalf("content type = %q %v, %v", kind, params, err)
+	}
+	parts := multipart.NewReader(parsed.Body, params["boundary"])
+
+	// the reader decodes quoted-printable itself
+	part, err := parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(part)
+	if err != nil || string(body) != html || part.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Errorf("html part = %q %v, %v", body, part.Header, err)
+	}
+
+	part, err = parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(body), "\r\n") {
+		if len(line) > 76 {
+			t.Errorf("base64 line of %d characters", len(line))
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(string(body), "\r\n", ""))
+	if err != nil || !bytes.Equal(data, png) {
+		t.Errorf("file part = %q, %v", body, err)
+	}
+	if h := part.Header; h.Get("Content-ID") != "<logo>" || h.Get("Content-Type") != "image/png" || h.Get("Content-Transfer-Encoding") != "base64" {
+		t.Errorf("file part headers = %v", h)
+	}
+	if _, err := parts.NextPart(); err != io.EOF {
+		t.Errorf("after the last part = %v", err)
+	}
+
+	if err := app.SendMail(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range mailFiles(t) {
+		if want := `<img src="data:image/png;base64,` + base64.StdEncoding.EncodeToString(png) + `">ćao`; !strings.HasSuffix(file, want) {
+			t.Errorf("file = %q, want the suffix %q", file, want)
+		}
 	}
 }
 
