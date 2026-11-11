@@ -184,10 +184,10 @@ func (a *App) resolveUser(c *Ctx) bool {
 		return true
 	}
 	r := c.R
-	who, isBearer := bearer(r)
+	who, isBearer := c.Bearer()
 	if ip, _ := c.edge(); a.Config.Dev() && ip.IsLoopback() {
 		if isBearer {
-			u, err := a.lookupUser(c.Context(), strings.TrimSpace(who))
+			u, err := a.lookupUser(c.Context(), who)
 			if err == nil && u == nil {
 				err = Unauthorized(fmt.Sprintf("unknown user %q", who))
 			}
@@ -196,6 +196,7 @@ func (a *App) resolveUser(c *Ctx) bool {
 				return false
 			}
 			c.SetUser(u)
+			c.devUser = true
 			return true
 		}
 		if who := r.URL.Query().Get("uref"); who != "" && r.Method == http.MethodGet {
@@ -236,10 +237,19 @@ func (a *App) resolveUser(c *Ctx) bool {
 	return true
 }
 
-// bearer is the token of the request's Authorization: Bearer header; ok is false without one.
-func bearer(r *http.Request) (token string, ok bool) {
-	return strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+// Bearer is the token of the request's Authorization: Bearer header, trimmed; ok is false without
+// one, and outside a request.
+func (c *Ctx) Bearer() (token string, ok bool) {
+	if c.R == nil {
+		return "", false
+	}
+	token, ok = strings.CutPrefix(c.R.Header.Get("Authorization"), "Bearer ")
+	return strings.TrimSpace(token), ok
 }
+
+// Impersonated: the request's user is the dev impersonation, a loopback Bearer naming the user
+// outside production, so the app has no token of its own to check.
+func (c *Ctx) Impersonated() bool { return c.devUser }
 
 func (a *App) lookupUser(ctx context.Context, who string) (Model, error) {
 	return loadOne(ctx, a.db, a.users.s, "lower(email) = lower(?) OR ref = ?", who, who)
@@ -312,7 +322,7 @@ func (a *App) authStart(c *Ctx) error {
 		list = list[len(list)-maxChallenges:]
 	}
 	setChallenges(c, list)
-	return c.Redirect(realmURL(a.Config.Auth.Realm, dest, url.Values{"state": {state}}))
+	return c.Redirect(RealmURL(a.Config.Auth.Realm, dest, url.Values{"state": {state}}))
 }
 
 func (a *App) authFinish(c *Ctx) error {
@@ -360,7 +370,7 @@ var authClient = &http.Client{
 }
 
 func exchangeProfile(ctx context.Context, realm, dest, callback string) (Profile, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realmURL(realm, dest, url.Values{"user": {callback}}), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, RealmURL(realm, dest, url.Values{"user": {callback}}), nil)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -383,9 +393,9 @@ func exchangeProfile(ctx context.Context, realm, dest, callback string) (Profile
 	return p, nil
 }
 
-// realmURL is path on the AuthCog realm: a bare host is https, a base URL such as
+// RealmURL is path on the AuthCog realm: a bare host is https, a base URL such as
 // http://auth.lvh.me:3000 keeps its scheme and port.
-func realmURL(realm, path string, query url.Values) string {
+func RealmURL(realm, path string, query url.Values) string {
 	u := url.URL{Scheme: "https", Host: realm, Path: path, RawQuery: query.Encode()}
 	if base, err := url.Parse(realm); err == nil && base.Scheme != "" && base.Host != "" {
 		u.Scheme, u.Host = base.Scheme, base.Host

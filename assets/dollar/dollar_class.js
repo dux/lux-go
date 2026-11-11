@@ -4,6 +4,7 @@
 //   $.getStyle(url)             inject a remote stylesheet
 //   $.eval(fn, ...a)            run an optional handler function
 //   $.parseScripts(html, xhr)   run the inline <script>s of an ajax response
+//   $.shuffle(list)             a shuffled copy (Fisher-Yates)
 
 const $ = window.$
 
@@ -49,4 +50,13 @@ $.parseScripts = (html, xhr) => {
   tmp.innerHTML = html
   Fez.runScripts(tmp, xhr?.getResponseHeader('content-security-policy'))
   return tmp.innerHTML
+}
+
+$.shuffle = list => {
+  const out = list.slice()
+  for (let i = out.length - 1; i >= 1; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
 }

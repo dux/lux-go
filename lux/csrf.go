@@ -41,7 +41,7 @@ func (a *App) checkCSRF(c *Ctx) error {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return nil
 	}
-	if _, ok := bearer(r); !c.sess.cookie || ok {
+	if _, ok := c.Bearer(); !c.sess.cookie || ok {
 		return nil
 	}
 	for _, prefix := range a.csrfExempt {

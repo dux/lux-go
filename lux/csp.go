@@ -19,7 +19,7 @@ func (c *Ctx) CSPNonce() string {
 // cspNonce is the "cspNonce" template func: <script nonce="{{cspNonce $}}"> in a page, layout or
 // partial given $.
 func cspNonce(data any) (string, error) {
-	c, err := pageCtx(data, "cspNonce")
+	c, err := PageCtx(data, "cspNonce")
 	if err != nil {
 		return "", err
 	}

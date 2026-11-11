@@ -155,7 +155,8 @@ func newListPage(items []any, next string) listPage {
 	return p
 }
 
-// findChecked loads the object named by the ref param and checks the Read policy.
+// findChecked loads the object named by the ref param and checks the Read policy; a missing or
+// soft-deleted row is a 404, as in LoadOne.
 func findChecked(c *Ctx, s *schema, fields map[string]json.RawMessage) (Model, error) {
 	var ref string
 	_ = json.Unmarshal(fields["ref"], &ref)
@@ -163,7 +164,7 @@ func findChecked(c *Ctx, s *schema, fields map[string]json.RawMessage) (Model, e
 	if err != nil {
 		return nil, err
 	}
-	if obj == nil {
+	if d, ok := obj.(SoftDeleter); obj == nil || ok && d.Deleted() {
 		return nil, NotFound(s.name + " not found")
 	}
 	if err := Authorize(c, obj, Read); err != nil {

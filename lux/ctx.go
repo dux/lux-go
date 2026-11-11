@@ -24,6 +24,7 @@ type Ctx struct {
 	userRef string
 	user    Model // loaded lazily from userRef when nil
 	system  bool
+	devUser bool     // the user came from the dev Bearer impersonation (resolveUser)
 	tx      *txState // set inside lux.Tx
 	sess    *Session // shared by copies; set per request, in memory for NewCtx
 	locale  string   // from the URL prefix or the session; "" = Config.Locale.Default
@@ -76,6 +77,10 @@ func (c *Ctx) JSON(status int, v any) error {
 	_, err = c.W.Write(body)
 	return err
 }
+
+// OK answers 200 with the API's success envelope {"ok":true,"data":data}, for a plain route
+// that speaks the API's format (an upload, a webhook).
+func (c *Ctx) OK(data any) error { return c.JSON(http.StatusOK, envelope{OK: true, Data: data}) }
 
 // MarshalJSON is json.Marshal without HTML escaping (<, > and & stay as they are), as every lux
 // JSON response writes it.

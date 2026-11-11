@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,7 +80,7 @@ func TestRealmURL(t *testing.T) {
 		"http://auth.lvh.me:3000":  "http://auth.lvh.me:3000/d:lvh.me?user=h",
 		"https://auth.authcog.com": "https://auth.authcog.com/d:lvh.me?user=h",
 	} {
-		if got := realmURL(realm, "/d:lvh.me", q); got != want {
+		if got := RealmURL(realm, "/d:lvh.me", q); got != want {
 			t.Errorf("realmURL(%q) = %q, want %q", realm, got, want)
 		}
 	}
@@ -230,6 +231,31 @@ func TestBearerIgnoresSessionCookie(t *testing.T) {
 		}
 		if _, body := do(app, req); body != tc.want {
 			t.Errorf("Authorization %q: %q, want %q", tc.auth, body, tc.want)
+		}
+	}
+}
+
+// Bearer is the header's trimmed token; Impersonated marks only the dev Bearer user.
+func TestBearerAndImpersonated(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Get("/who", func(c *Ctx) error {
+			token, ok := c.Bearer()
+			return c.Text(http.StatusOK, strings.Join([]string{token, strconv.FormatBool(ok), c.UserRef(), strconv.FormatBool(c.Impersonated())}, "|"))
+		})
+	})
+	ann := createUser(t, app, "ann@example.com", "Ann")
+	for _, tc := range []struct{ remote, auth, want string }{
+		{"10.0.0.1:1234", "", "|false||false"},
+		{"10.0.0.1:1234", "Bearer  some-key ", "some-key|true||false"},
+		{"127.0.0.1:1234", "Bearer ann@example.com", "ann@example.com|true|" + ann.Ref + "|true"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/who", nil)
+		req.RemoteAddr = tc.remote
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		if _, body := do(app, req); body != tc.want {
+			t.Errorf("%s %q: %q, want %q", tc.remote, tc.auth, body, tc.want)
 		}
 	}
 }

@@ -19,17 +19,24 @@ func LoadOne[T any, PT interface {
 	return live(m[ref])
 }
 
-// FindFor is the T with ref once its policy allows Read (Find) and a, 404 when it is missing or
-// soft-deleted.
+// FindFor is the T with ref once its policy allows Read and a; 404 when it is missing or
+// soft-deleted, before any policy is asked, so a deleted row never answers 403.
 func FindFor[T any, PT interface {
 	*T
 	Model
 }](c *Ctx, ref string, a Action) (PT, error) {
-	obj, err := Find[T, PT](c, ref)
+	m, err := loadOne(c.Context(), c.DB(), schemaOf[T](c.App), "ref = ?", ref)
 	if err != nil {
 		return nil, err
 	}
+	var obj PT
+	if m != nil {
+		obj = m.(PT)
+	}
 	if obj, err = live(obj); err != nil {
+		return nil, err
+	}
+	if err := Authorize(c, obj, Read); err != nil {
 		return nil, err
 	}
 	if a != Read {

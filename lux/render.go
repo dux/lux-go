@@ -77,9 +77,10 @@ type layoutData struct {
 	Content template.HTML
 }
 
-// pageCtx is the request of a template's page data ($): c in a page, layoutData in a layout.
-// fn names the template func asking, for the error.
-func pageCtx(data any, fn string) (*Ctx, error) {
+// PageCtx is the request of a template's page data ($): c in a page, the layout's data in a
+// layout, for an app's template funcs that need the request. fn names the func asking, for the
+// error.
+func PageCtx(data any, fn string) (*Ctx, error) {
 	switch d := data.(type) {
 	case *Ctx:
 		return d, nil

@@ -74,39 +74,44 @@ func isZero(b []byte) bool {
 	return true
 }
 
-// dialer refuses non-public addresses on the resolved IP the socket is about to use, so a DNS
-// answer that changes between check and connect cannot reach the internal network.
-var dialer = &net.Dialer{
-	Timeout: 5 * time.Second,
-	Control: func(network, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		if !PublicAddr(net.ParseIP(host)) {
-			return ErrBlocked
-		}
-		return nil
-	},
+// NewClient is an http.Client for user-supplied URLs that dials only addresses allow accepts,
+// checked on the resolved IP the socket is about to use (a DNS answer that changes between
+// check and connect cannot slip through), redirects included; a redirect must stay http(s) and
+// at most 3 deep, 15s overall.
+func NewClient(allow func(net.IP) bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout: 5 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if !allow(net.ParseIP(host)) {
+				return ErrBlocked
+			}
+			return nil
+		},
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy:                 nil,
+			DialContext:           dialer.DialContext,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
+			MaxIdleConns:          10,
+			IdleConnTimeout:       30 * time.Second,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= redirects {
+				return errors.New("fetch: too many redirects")
+			}
+			return checkURL(req.URL)
+		},
+	}
 }
 
-var client = &http.Client{
-	Timeout: timeout,
-	Transport: &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 10 * time.Second,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       30 * time.Second,
-	},
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= redirects {
-			return errors.New("fetch: too many redirects")
-		}
-		return checkURL(req.URL)
-	},
-}
+var client = NewClient(PublicAddr)
 
 func checkURL(u *url.URL) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
@@ -118,6 +123,34 @@ func checkURL(u *url.URL) error {
 	return nil
 }
 
+// Do sends req on client (a NewClient) and reads at most maxBytes of the answer, whatever its
+// status; a longer body is an error. req must be http(s) with a host; it gets UserAgent unless it
+// names its own. res.Body is read and closed.
+func Do(client *http.Client, req *http.Request, maxBytes int64) (*http.Response, []byte, error) {
+	if err := checkURL(req.URL); err != nil {
+		return nil, nil, err
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", UserAgent)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer res.Body.Close()
+	if res.ContentLength > maxBytes {
+		return nil, nil, fmt.Errorf("fetch: body over %d bytes", maxBytes)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, nil, fmt.Errorf("fetch: body over %d bytes", maxBytes)
+	}
+	return res, body, nil
+}
+
 // Get downloads a user-supplied URL: http(s) only, public addresses only (checked at dial time,
 // redirects included), at most 3 redirects, 15s overall and maxBytes of body.
 func Get(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
@@ -125,31 +158,16 @@ func Get(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
-	if err := checkURL(u); err != nil {
-		return nil, err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", UserAgent)
-	res, err := client.Do(req)
+	res, body, err := Do(client, req, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch: %s answered %d", u.Host, res.StatusCode)
-	}
-	if res.ContentLength > maxBytes {
-		return nil, fmt.Errorf("fetch: body over %d bytes", maxBytes)
-	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > maxBytes {
-		return nil, fmt.Errorf("fetch: body over %d bytes", maxBytes)
 	}
 	return body, nil
 }

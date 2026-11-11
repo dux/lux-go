@@ -165,15 +165,6 @@ $.d = obj => JSON.stringify(obj, null, 2)
 
 $.random = list => list[Math.floor(Math.random() * list.length)]
 
-$.shuffle = list => {
-  const out = list.slice()
-  for (let i = out.length - 1; i >= 1; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out
-}
-
 $.times = (num, func) => {
   const out = []
   for (let i = 0; i < num; i++) out.push(func(i))

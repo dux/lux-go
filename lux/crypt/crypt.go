@@ -119,3 +119,22 @@ func HMACSHA1(key []byte, s string) string {
 	m.Write([]byte(s))
 	return hex.EncodeToString(m.Sum(nil))
 }
+
+// HMACSHA256 is the hex HMAC-SHA256 of s.
+func HMACSHA256(key []byte, s string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(s))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// SHA256Hex is the hex SHA-256 digest of s.
+func SHA256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// SHA1Hex is the hex SHA-1 digest of s, for fingerprints and seeds, never for security.
+func SHA1Hex(s string) string {
+	sum := sha1.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}

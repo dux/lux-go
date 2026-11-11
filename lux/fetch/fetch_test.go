@@ -1,9 +1,11 @@
 package fetch
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +34,38 @@ func TestGetRefusesInternal(t *testing.T) {
 		if _, err := Get(t.Context(), u, 1024); err == nil {
 			t.Errorf("Get(%s) succeeded", u)
 		}
+	}
+}
+
+func TestNewClientAllowAndRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/file":
+			http.Redirect(w, r, "file:///etc/passwd", http.StatusFound)
+		case "/big":
+			w.Write(make([]byte, 11))
+		default:
+			w.Write([]byte(r.Header.Get("User-Agent")))
+		}
+	}))
+	defer srv.Close()
+	loopback := NewClient(func(ip net.IP) bool { return ip.IsLoopback() })
+	get := func(c *http.Client, path string, max int64) ([]byte, error) {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+		_, body, err := Do(c, req, max)
+		return body, err
+	}
+
+	if body, err := get(loopback, "/", 100); err != nil || string(body) != UserAgent {
+		t.Errorf("allowed loopback: %q %v", body, err)
+	}
+	if _, err := get(client, "/", 100); !errors.Is(err, ErrBlocked) {
+		t.Errorf("PublicAddr client reached loopback: %v", err)
+	}
+	if _, err := get(loopback, "/file", 100); err == nil || !strings.Contains(err.Error(), "only http and https") {
+		t.Errorf("redirect to file: %v", err)
+	}
+	if _, err := get(loopback, "/big", 10); err == nil || !strings.Contains(err.Error(), "body over 10 bytes") {
+		t.Errorf("body over the limit: %v", err)
 	}
 }

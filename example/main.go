@@ -396,7 +396,7 @@ func registerActions(app *lux.App) {
 		}
 		todos := []*Todo{}
 		if len(refs) > 0 {
-			err = c.DB().NewSelect().Model(&todos).Where("ref IN (?)", bun.In(refs)).Order("created_at DESC").Scan(c.Context())
+			err = c.DB().NewSelect().Model(&todos).Where("ref IN (?)", bun.List(refs)).Order("created_at DESC").Scan(c.Context())
 			if err != nil {
 				return nil, err
 			}

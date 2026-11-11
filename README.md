@@ -8,7 +8,7 @@ A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example
 | --- | --- |
 | `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
 | `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
-| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
+| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
 | `assets/` | the browser client (see [Browser client](#browser-client)) |
 | `lux/internal/testdb/` | per-test Postgres schemas |
 | `example/` | the todo app |
@@ -27,7 +27,7 @@ app, err := lux.New(&cfg) // reads ./config/config.yaml, connects to Postgres
 lux.Register[User](app, "user")
 lux.Register[Project](app, "project")
 lux.UseUsers[User](app, findOrCreateUser)
-err = app.Run() // migrate, serve, graceful shutdown on SIGINT/SIGTERM
+err = app.Run() // load views and locales (production), migrate, serve, graceful shutdown on SIGINT/SIGTERM
 ```
 
 ## Config
@@ -125,11 +125,12 @@ err := c.DB().NewSelect().Model(&todos).
 
 Every scan is UTC, and every scanned row carries the cache token taken before its query, so exports built from plain Bun reads are cached safely.
 Connections run with `TimeZone=UTC`, so `timestamp` columns of an existing database hold UTC too.
+`lux.IsNoRows(err)` is true when a single-row scan found nothing, from Bun (`sql.ErrNoRows`) or pgx.
 lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through the cache, with the Read policy), and `c.Create(obj)`, `c.Update(obj)`, `c.Delete(obj)` (refs, timestamps, policies, validation, hooks, cache invalidation in every process).
 `c.Create` sets `creator_ref` (unless a system context preset it) and `updater_ref` to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
-`lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access) and `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
+`lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access), `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) and the generated show, update and delete also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
 
 Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
 The hooks are optional model methods; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
@@ -152,6 +153,8 @@ func (m *Member) AfterDelete(c *lux.Ctx) error {
 `lux.Tx(c, func(c *lux.Ctx) error)` runs everything done with the inner `c` in one transaction; a nested `Tx` is a savepoint.
 Cache entries of the objects written inside drop when the outer transaction ends, committed or not.
 
+`lux.Reorder[T](c, refs, column)` writes each ref's index in `refs` to `T`'s int `column` (a drag-to-reorder list) in one transaction: every row must pass `FindFor(Update)`, so one the caller may not change refuses the whole order, and rows already in place are not written.
+
 `lux.Page[T](c, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery)` returns one page, newest first, and the next cursor; the function adds the filters (`nil` = every row).
 
 `lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables (the `ui-table` Fez component): page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
@@ -164,8 +167,11 @@ A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access c
 `Set(ctx, key, value, ttl)` replaces the value and expiry, `Delete(ctx, key)` removes it.
 `Incr(ctx, key, ttl)` returns the new count; the ttl starts when the key is created and incrementing keeps it, so it is a fixed window.
 `IncrBy(ctx, key, n, ttl)` adds `n` the same way, for totals such as bytes per window; `n` 0 reads the total without changing it.
+`IncrUntil(ctx, key, n, ttl)` is `IncrBy` also returning when the window ends, for a "try again in" answer.
 Expired keys read as absent, and every 100th write deletes them.
 Calls never join `lux.Tx`, and a Postgres crash empties the table.
+`app.KV().Throttle(ctx, key, n, limit, window)` adds `n` to the fixed-window counter `throttle:<key>` and, once the total is over `limit`, returns the time left in the window (at least a second), else 0.
+`c.Throttle(key, n, limit, window, msg)` is the same in a request, answering `lux.Invalid(msg)` over the limit.
 
 ```go
 n, err := app.KV().Incr(ctx, "pass:"+email, 15*time.Minute)
@@ -238,16 +244,17 @@ app.APIBefore(func(c *lux.Ctx, name string, p lux.APIParams) error {
 ## Auth
 
 `GET /authcog` (`auth.path`) sends the browser to AuthCog and finishes the sign-in when it comes back; `redirect_to` picks the page to land on.
+`lux.RealmURL(cfg.Auth.Realm, path, query)` is path on that AuthCog (a bare host is https, a base URL keeps its scheme and port).
 The pending sign-ins live in the session, so a sign-in finishes only in the browser that started it.
 The `fromProfile` func given to `UseUsers` finds or creates the user, `c.Login(user)` puts it in the session, and `lux.CurrentUser[User](c)` returns it on later requests.
 The user model needs ``SessionVersion int `bun:"session_version" lux:"readonly"` ``: the session carries it, and `c.LogoutAll()` bumps it to log the user out on every device.
 `c.Logout()` clears the whole session, as does a request whose user is gone or was logged out everywhere.
 `c.SetUser(user)` makes user the request's user without touching the session, for requests that authenticate themselves (an API key checked in `app.Before`).
-A request with an `Authorization: Bearer` header is never logged in from the session cookie: it is a guest until the app checks its token and calls `c.SetUser`.
+A request with an `Authorization: Bearer` header is never logged in from the session cookie: it is a guest until the app checks its token and calls `c.SetUser`. `c.Bearer()` is that header's trimmed token (`ok` false without one).
 `c.SessionUserRef()` is the ref the cookie is logged in as, so an app can tell such a request's user from the cookie's (e.g. before trusting session data).
 The session user is loaded through the cache, so a logged-in request normally runs no user query; updating or deleting the user drops that entry in every process.
 `auth/me`, `auth/logout` and `auth/logout_all` are built in; an app action of the same name, registered with `lux.API`, replaces the built-in one (e.g. a `logout_all` with the app's own rule).
-Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user.
+Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user; `c.Impersonated()` is true for such a Bearer request, so the app does not check its token again.
 
 ## Sessions and CSRF
 
@@ -273,7 +280,9 @@ Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, form
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 `c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host); branch on it instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
 `GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
+The server allows 10s for the request headers, 30s for the whole request with its body, 60s from the headers to the end of the answer and keeps idle connections 120s; a handler that needs longer, such as a slow upload, extends its own deadlines with `rc := http.NewResponseController(c.W)`, `rc.SetReadDeadline(...)` and `rc.SetWriteDeadline(...)`.
 `c.JSON(status, v)` writes `lux.MarshalJSON(v)`, the API envelope's encoding: `json.Marshal` without HTML escaping (`<`, `>` and `&` stay as they are).
+`c.OK(data)` answers 200 with the API's success envelope `{"ok":true,"data":...}`, for a plain route that speaks the API's format (a multipart upload, a webhook); its errors already get the failure envelope under `/api/`.
 
 ## Errors
 
@@ -314,7 +323,7 @@ app.Get("/about", func(c *lux.Ctx) error {
 })
 ```
 
-`c.IP()` and `c.Country()` trust the proxy in front: lux expects a reverse proxy such as dboss on loopback.
+`c.IP()` and `c.Country()` trust the proxy in front: lux expects a reverse proxy such as dboss on loopback. Both are `""` outside a request (`app.NewCtx`).
 When the TCP peer is loopback, `X-Real-IP` is the client, unless that address is in Cloudflare's published ranges (built in), then `CF-Connecting-IP` is, and `CF-IPCountry` gives `c.Country()` (upper-case ISO code, `""` for unknown and Tor).
 Any other peer is the client itself and its headers are ignored; `c.Country()` is then `""`.
 The exceptions log records `c.IP()`.
@@ -326,6 +335,7 @@ Names have no extension; two files for one name (`about.html` and `about.md`) ar
 Templates are `html/template` with `c` as their data; the layout also gets the rendered page as `{{.Content}}`.
 `{{partial "shared/card" .Var.item}}` renders `views/shared/card.{html,haml,md}` with that data, and partials may call partials.
 `app.Funcs(template.FuncMap{...})`, called before `Run`, adds funcs to every page, layout and partial.
+A func that needs the request takes the page data as its first arg (`{{myFunc $}}`): `lux.PageCtx(data, "myFunc")` is its `*lux.Ctx` in a page and a layout alike, else an error naming the func.
 
 ```html
 <title>{{.Var.title}} - {{.Var.app_name}}</title>
@@ -364,7 +374,8 @@ Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:und
 Ruby code, `#{}` interpolation, `&=`/`!=`, `|` multiline, whitespace markers, nested `data: {}` hashes and other filters are not.
 Output has no whitespace between lines; a line after text (not a tag) gets one space, so two text lines stay two words.
 
-Development re-reads views on every render; production parses each one once.
+Development re-reads views on every render.
+Production parses every view under `views` once, when `Run` starts (a view that fails to parse stops the boot), and never reads the dir again, so files replaced under a running process are not mixed in; code outside `Run` (a job, a CLI command) loads them on its first render.
 Rendering goes into a buffer first, so a template error is a clean 500, never half a page.
 
 ## Locale
@@ -385,7 +396,7 @@ title: Sign in
 
 `c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in `auth/<locale>.txt`, then in the default locale's file, then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`.
 Templates call `{{.T "auth.title"}}`.
-Development re-reads a file when it changes; production reads each once.
+Development re-reads a file when it changes; production reads them all once, with the views.
 
 A leading `/<lang>` path segment for an available locale is stripped before routing (`/hr/profile` runs the `/profile` route) and remembered in the session key `locale`; without it the session's locale applies, else the default.
 `c.Locale()` is the code, `c.LocalePath("hr")` the current path and query under `/hr` for a language switcher.
@@ -411,13 +422,16 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | Package | What |
 | --- | --- |
 | `lux/random` | `String(n, alphabet)` (`random.Alnum` is `[A-Za-z0-9]`), `Hex(n)`, `URLSafe(n)`, from `crypto/rand` |
-| `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1` |
-| `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too; IPv6 prefixes that embed or translate IPv4, i.e. IPv4-compatible, SIIT, NAT64, 6to4 and Teredo, are refused), 3 redirects, 15s; `PublicAddr(ip)`; apps set `fetch.UserAgent` |
+| `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1`, `SHA256Hex(s)`, `SHA1Hex(s)` (hex digests) |
+| `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too; IPv6 prefixes that embed or translate IPv4, i.e. IPv4-compatible, SIIT, NAT64, 6to4 and Teredo, are refused), 3 redirects, 15s; `PublicAddr(ip)`; `NewClient(allow)` is that client dialing only IPs `allow` accepts, `Do(client, req, maxBytes)` sends any request on it (scheme checked, `UserAgent` unless set, a body over `maxBytes` is an error, any status); apps set `fetch.UserAgent` |
 | `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
-| `lux/cdn` | `Store{R2, Dir, Dev, Prefix}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post |
+| `lux/cdn` | `Store{R2, Dir, Dev, Prefix}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the resizing proxy so a foreign host never sees the viewer |
+| `lux/asset` | for a public dir with a front-end build: `URL(dir, name, dev)` is `/assets/<hashed>` from `<dir>/manifest.json` (read once in production, again on change in development), else `/assets/<name>?v=<mtime>`; `Hashed` the manifest entry, `Tag` the `<script>` or stylesheet `<link>`, `FaviconTags(dir, dev)` the favicon links versioned by the svg's hash |
 | `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |
 | `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |
-| `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`) |
+| `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`), `Int` (the leading integer, Ruby's `to_i`), `SplitList` (entries split on commas and whitespace, no blanks or duplicates), `NormalizeEmail` (lowercased, no whitespace), `PlainEmail` (one bare ASCII address, no display name, comment or quoting) |
+| `lux/link` | hosts: `BareHost` (no port, lowercased), `InDomains(host, domains)` (one of them or a subdomain), `SplitHost` (subdomain, registrable domain), `HostPort(host, port)`, `Port(url)`; `SafePath(v)` (a same-site path to redirect to, else `""`); `EscapeForm` (Rack's `escape`, space `+`), `EscapeURIComponent` (space `%20`); `WithQuery(base, pairs...)` (the non-blank `[2]string` pairs appended form-escaped); `FirstValues(url.Values)` |
+| `lux/jwks` | `Set` (a JWKS document) and its `Signing()` keys by key id, `Key.PublicKey()` (RSA, EC P-256/384/521, a point off the curve refused) |
 
 An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and builds the `cdn.Store` value from it where it uploads.
 
@@ -426,7 +440,8 @@ An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and bui
 `assets/` is the browser half of lux: plain script files an app bundles, never served by lux itself.
 
 * `core.js`: `Lux.csrf`, read from `<meta name="csrf-token">` on every access, so a pjax swap never leaves a stale token.
-* `dollar/`: the `$` DOM shim (`_dollar.js` first); `dollar_api.js` is `Api(path, params)`, the JSON API client, which sends `X-CSRF-Token` and returns a chain (`.info()`, `.done(fn)`, `.follow(path)`, `.close()`, see its header).
+* `dollar/`: the `$` DOM shim (`_dollar.js` first); `dollar_api.js` is `Api(path, params)`, the JSON API client, which sends `X-CSRF-Token` and returns a chain (`.info()`, `.done(fn)`, `.done(value)`, `.close()`, see its header).
+  A done value is `refresh`, `follow` (load `data.path`), `#id`, `/path/{key}` (`{key}` from `data`) or a handler name the app adds to `Api.doneHandlers` (`(response, data, node)`); `Api.runDone(value, response, data, node)` runs one for app code such as a form component, and `Api.fillPath(template, data)` is its `{key}` filler (URL-encoded, `null` when a key has no value).
 * `lib/`: `app_helpers.js`, `country_codes.js` (`window.data.country_codes`) and `sortable.js` (SortableJS).
 
 The app provides the globals they call: `Fez` (the runtime), `Toast` (error and info toasts) and `Dialog` (`Api(...).close()`).

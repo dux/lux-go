@@ -18,7 +18,7 @@ func (c *Ctx) RenderPage(layout, view string) error {
 // carries, so a navigation into another layout loads as a full page instead of morphing into the
 // wrong chrome.
 func pjaxLayout(data any, name string) (template.HTML, error) {
-	c, err := pageCtx(data, "pjaxLayout")
+	c, err := PageCtx(data, "pjaxLayout")
 	if err != nil {
 		return "", err
 	}
