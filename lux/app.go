@@ -45,10 +45,12 @@ type App struct {
 	actions map[string]*action
 	users   *userSource
 	before  []HandlerFunc
-	views   sync.Map // view name -> *view; production only
+	views   map[string]*view // production only, filled by loadFiles
 	funcs   template.FuncMap
 
 	localeFiles localeFiles
+	loadOnce    sync.Once
+	loadErr     error
 	mailSlots   chan struct{} // one per running background send
 	mailWG      sync.WaitGroup
 
@@ -116,7 +118,7 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		aead:      aead,
 		mailSlots: make(chan struct{}, mailSenders),
 	}
-	a.db.AddQueryHook(epochHook{a.cache})
+	a.db = a.db.WithQueryHook(epochHook{a.cache})
 	return a, nil
 }
 
@@ -329,18 +331,40 @@ func (a *App) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// Run migrates (when db.migrate), listens for cache invalidations and serves until SIGINT or
-// SIGTERM, then shuts down gracefully.
+// Server timeouts. lux serves no streams, so the write deadline (which runs from the request
+// headers to the end of the answer) can stay short; a handler that needs longer, such as a slow
+// upload, extends its own with http.NewResponseController(c.W).
+const (
+	serverReadHeaderTimeout = 10 * time.Second
+	serverReadTimeout       = 30 * time.Second // the whole request, body included
+	serverWriteTimeout      = 60 * time.Second
+	serverIdleTimeout       = 120 * time.Second // keep-alive between requests
+)
+
+// Run loads the views and locales in production, migrates (when db.migrate), listens for cache
+// invalidations and serves until SIGINT or SIGTERM, then shuts down gracefully.
 func (a *App) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer a.Close()
+	if !a.Config.Dev() {
+		if err := a.loadFiles(); err != nil {
+			return err
+		}
+	}
 	if a.Config.DB.Migrate {
 		if err := a.Migrate(ctx); err != nil {
 			return err
 		}
 	}
-	srv := &http.Server{Addr: a.Config.Listen, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Addr:              a.Config.Listen,
+		Handler:           a.Handler(),
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		ReadTimeout:       serverReadTimeout,
+		WriteTimeout:      serverWriteTimeout,
+		IdleTimeout:       serverIdleTimeout,
+	}
 	listenCtx, stopListen := context.WithCancel(ctx)
 	defer stopListen()
 	go a.Listen(listenCtx)

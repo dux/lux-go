@@ -139,16 +139,49 @@ func TestRenderErrorPageNamesTheTemplate(t *testing.T) {
 	}
 }
 
-func TestRenderCachesInProduction(t *testing.T) {
-	app, views := viewApp(t)
+// Production parses every view once: a view first rendered after its file changed renders the
+// boot version, and a file added later is not found.
+func TestRenderLoadsViewsOnceInProduction(t *testing.T) {
+	views := writeViews(t, map[string]string{
+		"layouts/main.haml": "%main= .Content",
+		"main/a.haml":       "%h1 a",
+		"main/b.html":       "<h1>b</h1>",
+		"main/notes.txt":    "{{if}}",
+	})
+	app := newApp(t, nil, func(a *App) {
+		a.Config.Views = views
+		a.Get("/v/{name...}", func(c *Ctx) error { return c.Render(c.Param("name")) })
+	})
 	app.Config.Env = "production"
-	if rec := get(app, "/v/main/h", ""); !strings.Contains(rec.Body.String(), "<h1>") {
+	if rec := get(app, "/v/main/a", ""); !strings.Contains(rec.Body.String(), "<h1>a</h1>") {
 		t.Fatalf("first render = %d %q", rec.Code, rec.Body)
 	}
-	if err := os.WriteFile(filepath.Join(views, "main/h.haml"), []byte("%h2 x"), 0o644); err != nil {
-		t.Fatal(err)
+	for name, src := range map[string]string{"main/a.haml": "%h2 x", "main/b.html": "<h2>x</h2>", "main/c.html": "c"} {
+		if err := os.WriteFile(filepath.Join(views, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if rec := get(app, "/v/main/h", ""); !strings.Contains(rec.Body.String(), "<h1>") {
-		t.Errorf("production render reread the file: %d %q", rec.Code, rec.Body)
+	for _, name := range []string{"a", "b"} {
+		if rec := get(app, "/v/main/"+name, ""); !strings.Contains(rec.Body.String(), "<h1>"+name+"</h1>") {
+			t.Errorf("production render of main/%s read the file: %d %q", name, rec.Code, rec.Body)
+		}
+	}
+	if _, err := app.NewCtx(context.Background()).RenderString("", "main/c"); err == nil || !strings.Contains(err.Error(), "view main/c not found") {
+		t.Errorf("view added after boot = %v", err)
+	}
+}
+
+// A view that does not parse or is ambiguous fails the production load, so Run refuses to boot.
+func TestLoadFilesRefusesABrokenView(t *testing.T) {
+	for want, files := range map[string]map[string]string{
+		"main/bad.html:1":            {"main/ok.html": "ok", "main/bad.html": "{{if}}"},
+		"view main/dup is ambiguous": {"main/ok.html": "ok", "main/dup.html": "a", "main/dup.md": "b"},
+	} {
+		views := writeViews(t, files)
+		app := newApp(t, nil, func(a *App) { a.Config.Views = views })
+		app.Config.Env = "production"
+		if err := app.loadFiles(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("loadFiles = %v, want %q", err, want)
+		}
 	}
 }

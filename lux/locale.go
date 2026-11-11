@@ -1,7 +1,9 @@
 package lux
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,11 +12,13 @@ import (
 	"time"
 )
 
-// localeFiles caches the parsed <dir>/<namespace>/<lang>.txt files by path; development
-// re-reads a file when its mtime changes.
+// localeFiles holds the parsed <dir>/<namespace>/<lang>.txt files by path: production reads them
+// all once (App.loadFiles), development re-reads a file when its mtime changes.
 type localeFiles struct {
+	boot map[string]map[string]string // production
+
 	mu    sync.Mutex
-	files map[string]localeFile
+	files map[string]localeFile // development
 }
 
 type localeFile struct {
@@ -22,28 +26,62 @@ type localeFile struct {
 	keys  map[string]string // nil when the file does not exist
 }
 
+// load reads every <dir>/<namespace>/<lang>.txt for production; a missing dir has none.
+func (l *localeFiles) load(dir string) error {
+	nss, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	l.boot = map[string]map[string]string{}
+	for _, ns := range nss {
+		if !ns.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(dir, ns.Name()))
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if f.IsDir() || filepath.Ext(f.Name()) != ".txt" {
+				continue
+			}
+			path := filepath.Join(dir, ns.Name(), f.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			l.boot[path] = parseLocale(string(data))
+		}
+	}
+	return nil
+}
+
 // get is the value of key in dir/ns/lang.txt.
 func (l *localeFiles) get(dir, ns, lang, key string, dev bool) (string, bool) {
 	path := filepath.Join(dir, ns, lang+".txt")
+	if !dev {
+		v, ok := l.boot[path][key]
+		return v, ok
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var mtime time.Time
+	if info, err := os.Stat(path); err == nil {
+		mtime = info.ModTime()
+	}
 	f, ok := l.files[path]
-	if !ok || dev {
-		var mtime time.Time
-		info, err := os.Stat(path)
-		if err == nil {
-			mtime = info.ModTime()
+	if !ok || !mtime.Equal(f.mtime) {
+		f = localeFile{mtime: mtime}
+		if data, err := os.ReadFile(path); err == nil {
+			f.keys = parseLocale(string(data))
 		}
-		if !ok || !mtime.Equal(f.mtime) {
-			f = localeFile{mtime: mtime}
-			if data, err := os.ReadFile(path); err == nil {
-				f.keys = parseLocale(string(data))
-			}
-			if l.files == nil {
-				l.files = map[string]localeFile{}
-			}
-			l.files[path] = f
+		if l.files == nil {
+			l.files = map[string]localeFile{}
 		}
+		l.files[path] = f
 	}
 	v, ok := f.keys[key]
 	return v, ok
@@ -123,7 +161,7 @@ func (c *Ctx) T(key string, args ...any) string {
 	cfg := c.App.Config
 	lang, dev := c.Locale(), cfg.Dev()
 	val, found := "", false
-	if ns, sub, ok := strings.Cut(key, "."); ok && ns != "" && sub != "" {
+	if ns, sub, ok := strings.Cut(key, "."); ok && ns != "" && sub != "" && (dev || c.App.loadFiles() == nil) {
 		val, found = c.App.localeFiles.get(cfg.Locale.Dir, ns, lang, sub, dev)
 		if !found && lang != cfg.Locale.Default {
 			val, found = c.App.localeFiles.get(cfg.Locale.Dir, ns, cfg.Locale.Default, sub, dev)

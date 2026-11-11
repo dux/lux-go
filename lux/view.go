@@ -2,8 +2,10 @@ package lux
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,25 +26,73 @@ var viewName = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+$`)
 
 var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
-// view finds and parses views/<name>.{html,haml,md}; production parses each file once.
+// view finds and parses views/<name>.{html,haml,md}; production only looks it up in the views
+// loadFiles parsed.
 func (a *App) view(name string) (*view, error) {
 	if !viewName.MatchString(name) {
 		return nil, fmt.Errorf("lux: view %q must be <dir>/<name> with no extension, e.g. \"main/about\"", name)
 	}
-	dev := a.Config.Dev()
-	if !dev {
-		if v, ok := a.views.Load(name); ok {
-			return v.(*view), nil
-		}
+	if a.Config.Dev() {
+		return a.parseView(name)
 	}
-	v, err := a.parseView(name)
-	if err != nil {
+	if err := a.loadFiles(); err != nil {
 		return nil, err
 	}
-	if !dev {
-		a.views.LoadOrStore(name, v)
+	if v, ok := a.views[name]; ok {
+		return v, nil
 	}
-	return v, nil
+	return nil, fmt.Errorf("lux: view %s not found in %s at boot", name, a.Config.Views)
+}
+
+// loadFiles parses every view and reads every locale file, once: production renders only from
+// these, so files replaced under a running process (a deploy's rsync) never mix in. Run calls it
+// at boot and fails on an error; production code outside Run loads on first use.
+func (a *App) loadFiles() error {
+	a.loadOnce.Do(func() {
+		if a.loadErr = a.loadViews(); a.loadErr == nil {
+			a.loadErr = a.localeFiles.load(a.Config.Locale.Dir)
+		}
+	})
+	return a.loadErr
+}
+
+// loadViews parses every <dir>/<name>.{html,haml,md} under Config.Views into a.views; a missing
+// dir has none.
+func (a *App) loadViews() error {
+	root := a.Config.Views
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	names := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		ext := filepath.Ext(path)
+		if ext != ".html" && ext != ".haml" && ext != ".md" {
+			return nil
+		}
+		rel, err := filepath.Rel(root, strings.TrimSuffix(path, ext))
+		if err != nil {
+			return err
+		}
+		if name := filepath.ToSlash(rel); viewName.MatchString(name) {
+			names[name] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	a.views = make(map[string]*view, len(names))
+	for name := range names {
+		v, err := a.parseView(name)
+		if err != nil {
+			return err
+		}
+		a.views[name] = v
+	}
+	return nil
 }
 
 // layout is the view layouts/<name>, which may not be markdown: goldmark's safe mode would strip
