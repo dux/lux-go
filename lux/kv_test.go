@@ -160,3 +160,20 @@ func TestKVIncrBy(t *testing.T) {
 		t.Errorf("IncrBy after expiry = %d %v, want 5", total, err)
 	}
 }
+
+// IncrUntil reports the window's end: set by the hit that opens it, kept by the next ones.
+func TestKVIncrUntil(t *testing.T) {
+	app := newApp(t, nil, nil)
+	kv, ctx := app.KV(), context.Background()
+	_, first, err := kv.IncrUntil(ctx, "window", 1, time.Hour)
+	if err != nil || time.Until(first) > time.Hour || time.Until(first) < 59*time.Minute {
+		t.Fatalf("first hit: until %v %v", first, err)
+	}
+	if n, until, err := kv.IncrUntil(ctx, "window", 1, 24*time.Hour); err != nil || n != 2 || !until.Equal(first) {
+		t.Errorf("second hit = %d until %v %v, want 2 until %v", n, until, err, first)
+	}
+	expire(t, app, "window")
+	if n, until, err := kv.IncrUntil(ctx, "window", 1, 2*time.Hour); err != nil || n != 1 || time.Until(until) < 119*time.Minute {
+		t.Errorf("after expiry = %d until %v %v", n, until, err)
+	}
+}

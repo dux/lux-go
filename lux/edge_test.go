@@ -38,4 +38,7 @@ func TestIPAndCountry(t *testing.T) {
 			}
 		})
 	}
+	if ip, country := (&Ctx{}).IP(), (&Ctx{}).Country(); ip != "" || country != "" {
+		t.Errorf("outside a request: %q, %q", ip, country)
+	}
 }

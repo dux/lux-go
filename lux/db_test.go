@@ -2,7 +2,9 @@ package lux
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -10,8 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/uptrace/bun"
 )
+
+func TestIsNoRows(t *testing.T) {
+	if !IsNoRows(pgx.ErrNoRows) || !IsNoRows(fmt.Errorf("load: %w", sql.ErrNoRows)) || IsNoRows(nil) || IsNoRows(errors.New("no rows")) {
+		t.Error("IsNoRows")
+	}
+}
 
 // A plain Bun query on c.DB() inside lux.Tx sees the transaction's writes; outside it does not,
 // and a rollback leaves nothing.

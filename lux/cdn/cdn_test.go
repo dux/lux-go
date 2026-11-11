@@ -49,6 +49,41 @@ func TestLocal(t *testing.T) {
 	}
 }
 
+// Sized matches hosts by parsed hostname; what no known host serves goes through the resizer,
+// never straight to its host.
+func TestSizedAndResized(t *testing.T) {
+	s := Store{R2: R2{PublicURL: "https://cdn.example.com"}}
+	local := "/uploads/dev/hash/u-abc123/" + strings.Repeat("0f", 20) + ".png"
+	for in, want := range map[string]string{
+		local: local,
+		"https://api.dicebear.com/9.x/initials/svg?seed=a": "https://api.dicebear.com/9.x/initials/svg?seed=a",
+		"https://cdn.example.com/hash/u-a/x.png":           "https://cdn.example.com/hash/u-a/x.png",
+		"https://images.unsplash.com/photo-1?ixid=1":       "https://images.unsplash.com/photo-1?w=256",
+		"https://pbs.twimg.com/media/x.jpg?name=orig":      "https://pbs.twimg.com/media/x.jpg?format=jpg&name=small",
+		"https://live.staticflickr.com/1/x.jpg":            "https://live.staticflickr.com/1/x.jpg",
+		"https://evil.example/x?dicebear.com":              "",
+		"https://evil.example/x?u=.unsplash.com/":          "",
+		"https://dicebear.com.evil.example/x.png":          "",
+		"https://cdn.example.com.evil.example/x.png":       "",
+		"https://evil.example/pbs.twimg.com/x.jpg":         "",
+		"/uploads/x?usr_logout=1":                          "",
+		"/bye":                                             "",
+	} {
+		if got := s.Sized(in, 256); got != want {
+			t.Errorf("Sized(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := s.Sized("https://pbs.twimg.com/x.jpg", 1300); got != "https://pbs.twimg.com/x.jpg?format=jpg&name=large" {
+		t.Errorf("Sized large = %q", got)
+	}
+	if got := s.Resized("https://evil.example/LOGO.SVG?x=1", 256); got != "https://resizer.sohotasks.com/r/w256?evil.example%2FLOGO.SVG%3Fx%3D1" {
+		t.Errorf("Resized foreign = %q", got)
+	}
+	if got := s.Resized(local, 256); got != local {
+		t.Errorf("Resized local = %q", got)
+	}
+}
+
 func TestPutLocal(t *testing.T) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {

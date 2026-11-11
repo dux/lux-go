@@ -215,7 +215,7 @@ func Load[T any, PT interface {
 		return out, nil
 	}
 	objs, err := selectModels(c.Context(), c.DB(), s, func(q *bun.SelectQuery) *bun.SelectQuery {
-		return q.Where("?TableAlias.ref IN (?)", bun.In(misses))
+		return q.Where("?TableAlias.ref IN (?)", bun.List(misses))
 	})
 	if err != nil {
 		return nil, err
@@ -371,11 +371,15 @@ func (c *Ctx) save(s *schema, obj Model, op Action, version time.Time, stmt func
 	})
 }
 
+// IsNoRows: a single-row scan found nothing, through Bun (sql.ErrNoRows) or pgx (pgx.ErrNoRows
+// wraps it).
+func IsNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
 // stored is the row ref of s read FOR UPDATE in c's transaction, nil when there is none.
 func (c *Ctx) stored(s *schema, ref string) (Model, error) {
 	old := s.newObject()
 	err := c.tx.tx.NewSelect().Model(old).Where("?TableAlias.ref = ?", ref).For("UPDATE").Scan(c.Context())
-	if errors.Is(err, sql.ErrNoRows) {
+	if IsNoRows(err) {
 		return nil, nil
 	}
 	return old, err

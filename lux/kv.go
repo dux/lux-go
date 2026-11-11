@@ -2,12 +2,10 @@ package lux
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,17 +72,22 @@ func (k *KV) Incr(ctx context.Context, key string, ttl time.Duration) (int64, er
 // IncrBy is Incr adding n: a missing or expired key starts at n, so a total such as bytes per
 // window is one statement too.
 func (k *KV) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
-	var total int64
-	err := k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, convert_to($3::bigint::text, 'UTF8'), now() + make_interval(secs => $2))
+	total, _, err := k.IncrUntil(ctx, key, n, ttl)
+	return total, err
+}
+
+// IncrUntil is IncrBy also returning when the window ends, e.g. for a "try again in" answer.
+func (k *KV) IncrUntil(ctx context.Context, key string, n int64, ttl time.Duration) (total int64, until time.Time, err error) {
+	err = k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, convert_to($3::bigint::text, 'UTF8'), now() + make_interval(secs => $2))
 		ON CONFLICT (key) DO UPDATE SET
 			value = CASE WHEN kv.expires_at > now() THEN convert_to((convert_from(kv.value, 'UTF8')::bigint + $3::bigint)::text, 'UTF8') ELSE excluded.value END,
 			expires_at = CASE WHEN kv.expires_at > now() THEN kv.expires_at ELSE excluded.expires_at END
-		RETURNING convert_from(value, 'UTF8')::bigint`, key, ttl.Seconds(), n).Scan(&total)
+		RETURNING convert_from(value, 'UTF8')::bigint, expires_at`, key, ttl.Seconds(), n).Scan(&total, &until)
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	k.sweep(ctx)
-	return total, nil
+	return total, until, nil
 }
 
 // Delete removes key; a missing key is no error.
@@ -106,7 +109,7 @@ func (k *KV) sweep(ctx context.Context) {
 
 // scanned maps a single-row scan to (value, ok, err): no row is absent, not an error.
 func scanned(value []byte, err error) ([]byte, bool, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if IsNoRows(err) {
 		return nil, false, nil
 	}
 	if err != nil {

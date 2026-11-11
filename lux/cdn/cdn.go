@@ -13,15 +13,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dux/lux-go/lux"
 	"github.com/dux/lux-go/lux/fetch"
 	"github.com/dux/lux-go/lux/img"
+	"github.com/dux/lux-go/lux/link"
 )
 
 // LocalDir is the dir under Store.Dir that holds local uploads, served at /uploads/...
@@ -121,6 +124,51 @@ func (s Store) Own(u string) bool {
 // upload.
 func (s Store) Displayable(v string) bool {
 	return strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") || s.Local(v)
+}
+
+// resizer is the image proxy Resized falls back to: <resizer>/w<width>?<url without https://>.
+const resizer = "https://resizer.sohotasks.com/r"
+
+// Sized is u at about width pixels where this store or u's host can size it (Ruby's
+// Cdn.cdn_url), else "". Hosts match by parsed hostname, exact or a subdomain.
+func (s Store) Sized(u string, width int) string {
+	if s.Local(u) {
+		return u
+	}
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(p.Hostname())
+	plain := p.Scheme + "://" + p.Host + p.EscapedPath()
+	switch {
+	case link.InDomains(host, []string{"ui-avatars.com", "dicebear.com"}):
+		return u
+	case s.Own(u):
+		return u
+	case link.InDomains(host, []string{"unsplash.com", "pexels.com", "imgix.net"}):
+		return plain + "?w=" + strconv.Itoa(width)
+	case host == "pbs.twimg.com":
+		size := "small"
+		if width > 1200 {
+			size = "large"
+		} else if width > 650 {
+			size = "medium"
+		}
+		return plain + "?format=jpg&name=" + size
+	case link.InDomains(host, []string{"live.staticflickr.com", "img.atlasobscura.com"}):
+		return u
+	}
+	return ""
+}
+
+// Resized is Sized, else u through the resizing proxy (Ruby's String#resized), so a foreign
+// host (an SVG too, which the proxy rasterizes on its own origin) never sees the viewer.
+func (s Store) Resized(u string, width int) string {
+	if sized := s.Sized(u, width); sized != "" {
+		return sized
+	}
+	return fmt.Sprintf("%s/w%d?%s", resizer, width, url.QueryEscape(strings.Replace(u, "https://", "", 1)))
 }
 
 func (s Store) r2() bool { return s.R2.Key != "" && s.R2.Secret != "" }

@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// IP is the client's address. lux runs behind a reverse proxy (dboss) on loopback: when the TCP
-// peer is loopback, X-Real-IP names the client, unless that address is Cloudflare's, then
-// CF-Connecting-IP does. Any other peer is the client itself and its headers are ignored.
+// IP is the client's address, "" outside a request (App.NewCtx). lux runs behind a reverse proxy
+// (dboss) on loopback: when the TCP peer is loopback, X-Real-IP names the client, unless that
+// address is Cloudflare's, then CF-Connecting-IP does. Any other peer is the client itself and
+// its headers are ignored.
 func (c *Ctx) IP() string {
 	ip, _ := c.edge()
 	if !ip.IsValid() {
@@ -16,14 +17,18 @@ func (c *Ctx) IP() string {
 	return ip.String()
 }
 
-// Country is the client's upper-case ISO 3166-1 alpha-2 country from CF-IPCountry, "" when the
-// request did not come through Cloudflare (see IP) or Cloudflare does not know it.
+// Country is the client's upper-case ISO 3166-1 alpha-2 country from CF-IPCountry, "" outside a
+// request, when the request did not come through Cloudflare (see IP) or Cloudflare does not know
+// it.
 func (c *Ctx) Country() string {
 	_, country := c.edge()
 	return country
 }
 
 func (c *Ctx) edge() (netip.Addr, string) {
+	if c.R == nil {
+		return netip.Addr{}, ""
+	}
 	peer := parseAddr(c.R.RemoteAddr)
 	if !peer.IsLoopback() {
 		return peer, ""
