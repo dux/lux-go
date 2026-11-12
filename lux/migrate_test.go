@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dux/lux-go/lux/internal/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/uptrace/bun"
@@ -76,7 +75,7 @@ func TestMigrate(t *testing.T) {
 	ctx := context.Background()
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	pc := testdb.Config(t)
+	pc := testPool(t)
 
 	v1 := openApp(t, cfg, pc)
 	pool := v1.pool
@@ -152,7 +151,7 @@ func (*itemMember) Indexes() []Index {
 func TestMigrateIndexes(t *testing.T) {
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	app := openApp(t, cfg, testdb.Config(t))
+	app := openApp(t, cfg, testPool(t))
 	Register[itemMember](app, "item")
 	for range 2 {
 		if err := app.Migrate(context.Background()); err != nil {
@@ -200,7 +199,7 @@ func TestMigrateDropsNotNull(t *testing.T) {
 	ctx := context.Background()
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	pc := testdb.Config(t)
+	pc := testPool(t)
 	v1 := openApp(t, cfg, pc)
 	Register[itemMember](v1, "item")
 	if err := v1.Migrate(ctx); err != nil {
@@ -255,7 +254,7 @@ func (*providerLink) Indexes() []Index {
 func TestMigrateLongIndexName(t *testing.T) {
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	app := openApp(t, cfg, testdb.Config(t))
+	app := openApp(t, cfg, testPool(t))
 	Register[providerLink](app, "provider_link")
 	if err := app.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
@@ -288,7 +287,7 @@ func (*badIndex) Indexes() []Index               { return []Index{{Columns: []st
 func TestIndexesUnknownColumnPanics(t *testing.T) {
 	cfg := &Config{}
 	cfg.Cache.MaxMB = 1
-	app := openApp(t, cfg, testdb.Config(t))
+	app := openApp(t, cfg, testPool(t))
 	defer func() {
 		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), `no column "nope"`) {
 			t.Errorf("panic = %v", p)

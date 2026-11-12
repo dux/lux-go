@@ -5,8 +5,8 @@ import "github.com/uptrace/bun"
 // TablePageSize is the row count of one ScanTable page.
 const TablePageSize = 50
 
-// TablePage is the answer of a numbered-page table API (the ui-table fez component): one page
-// of rows and whether another follows.
+// TablePage is the answer of a numbered-page table API: one page of rows and whether another
+// follows.
 type TablePage struct {
 	Rows any  `json:"rows"`
 	Page int  `json:"page"`

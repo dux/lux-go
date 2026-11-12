@@ -47,6 +47,9 @@ type Store struct {
 	// Prefix matches the whole prefix of a local upload path (the prefix Put was called with);
 	// nil accepts lowercase [a-z0-9-] segments. It must not admit "." or "/" runs.
 	Prefix *regexp.Regexp
+	// Resizer is the image proxy Resized falls back to, called as
+	// <Resizer>/w<width>?<url without https://>; "" = none.
+	Resizer string
 }
 
 var (
@@ -126,9 +129,6 @@ func (s Store) Displayable(v string) bool {
 	return strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") || s.Local(v)
 }
 
-// resizer is the image proxy Resized falls back to: <resizer>/w<width>?<url without https://>.
-const resizer = "https://resizer.sohotasks.com/r"
-
 // Sized is u at about width pixels where this store or u's host can size it (Ruby's
 // Cdn.cdn_url), else "". Hosts match by parsed hostname, exact or a subdomain.
 func (s Store) Sized(u string, width int) string {
@@ -162,13 +162,17 @@ func (s Store) Sized(u string, width int) string {
 	return ""
 }
 
-// Resized is Sized, else u through the resizing proxy (Ruby's String#resized), so a foreign
+// Resized is Sized, else u through the Resizer proxy (Ruby's String#resized), so a foreign
 // host (an SVG too, which the proxy rasterizes on its own origin) never sees the viewer.
+// Without a Resizer it is u.
 func (s Store) Resized(u string, width int) string {
 	if sized := s.Sized(u, width); sized != "" {
 		return sized
 	}
-	return fmt.Sprintf("%s/w%d?%s", resizer, width, url.QueryEscape(strings.Replace(u, "https://", "", 1)))
+	if s.Resizer == "" {
+		return u
+	}
+	return fmt.Sprintf("%s/w%d?%s", s.Resizer, width, url.QueryEscape(strings.Replace(u, "https://", "", 1)))
 }
 
 func (s Store) r2() bool { return s.R2.Key != "" && s.R2.Secret != "" }

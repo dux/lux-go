@@ -70,16 +70,21 @@ func New(cfg interface{ luxConfig() *Config }) (*App, error) {
 	if err := LoadConfig(cfg, "config/config.yaml"); err != nil {
 		return nil, err
 	}
-	c := cfg.luxConfig()
-	poolCfg, err := pgxpool.ParseConfig(c.DB.URL)
+	return NewWithConfig(cfg.luxConfig())
+}
+
+// NewWithConfig builds an app from a loaded config (LoadConfig), for an app that reads the file
+// itself: the pool takes db.url, db.max_conns and db.statement_timeout.
+func NewWithConfig(cfg *Config) (*App, error) {
+	poolCfg, err := pgxpool.ParseConfig(cfg.DB.URL)
 	if err != nil {
 		return nil, fmt.Errorf("config: db.url: %w", err)
 	}
-	poolCfg.MaxConns = c.DB.MaxConns
-	if c.DB.StatementTimeout > 0 {
-		poolCfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(c.DB.StatementTimeout.Milliseconds(), 10)
+	poolCfg.MaxConns = cfg.DB.MaxConns
+	if cfg.DB.StatementTimeout > 0 {
+		poolCfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(cfg.DB.StatementTimeout.Milliseconds(), 10)
 	}
-	return NewWithPoolConfig(c, poolCfg)
+	return NewWithPoolConfig(cfg, poolCfg)
 }
 
 // NewWithPoolConfig builds an app from a ready config and pool config, without reading a file.

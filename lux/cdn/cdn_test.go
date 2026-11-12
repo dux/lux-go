@@ -52,7 +52,7 @@ func TestLocal(t *testing.T) {
 // Sized matches hosts by parsed hostname; what no known host serves goes through the resizer,
 // never straight to its host.
 func TestSizedAndResized(t *testing.T) {
-	s := Store{R2: R2{PublicURL: "https://cdn.example.com"}}
+	s := Store{R2: R2{PublicURL: "https://cdn.example.com"}, Resizer: "https://resizer.example.com/r"}
 	local := "/uploads/dev/hash/u-abc123/" + strings.Repeat("0f", 20) + ".png"
 	for in, want := range map[string]string{
 		local: local,
@@ -76,8 +76,11 @@ func TestSizedAndResized(t *testing.T) {
 	if got := s.Sized("https://pbs.twimg.com/x.jpg", 1300); got != "https://pbs.twimg.com/x.jpg?format=jpg&name=large" {
 		t.Errorf("Sized large = %q", got)
 	}
-	if got := s.Resized("https://evil.example/LOGO.SVG?x=1", 256); got != "https://resizer.sohotasks.com/r/w256?evil.example%2FLOGO.SVG%3Fx%3D1" {
+	if got := s.Resized("https://evil.example/LOGO.SVG?x=1", 256); got != "https://resizer.example.com/r/w256?evil.example%2FLOGO.SVG%3Fx%3D1" {
 		t.Errorf("Resized foreign = %q", got)
+	}
+	if got := (Store{}).Resized("https://evil.example/x.png", 256); got != "https://evil.example/x.png" {
+		t.Errorf("Resized without a Resizer = %q", got)
 	}
 	if got := s.Resized(local, 256); got != local {
 		t.Errorf("Resized local = %q", got)

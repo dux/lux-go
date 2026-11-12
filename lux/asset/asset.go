@@ -1,5 +1,5 @@
-// Package asset links the files of a front-end build in a public dir: bundle files under
-// /assets/ by the hashed names of <dir>/manifest.json, and favicons versioned by content.
+// Package asset links and serves the files of a front-end build in a public dir: bundle files
+// under /assets/ by the hashed names of <dir>/manifest.json, and favicons versioned by content.
 package asset
 
 import (

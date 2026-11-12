@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dux/lux-go/lux/internal/testdb"
+	"github.com/dux/lux-go/lux/luxtest"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/uptrace/bun"
 )
@@ -22,6 +23,12 @@ import (
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	os.Exit(m.Run())
+}
+
+// testPool is a pool config on a fresh schema of LUX_TEST_DB (make testdb creates the default).
+func testPool(t *testing.T) *pgxpool.Config {
+	t.Helper()
+	return luxtest.Pool(t, cmp.Or(os.Getenv("LUX_TEST_DB"), "postgres:///lux_go_test?host=/tmp"))
 }
 
 type User struct {
@@ -148,7 +155,7 @@ func newApp(t *testing.T, setup func(*pgxpool.Config), register func(*App)) *App
 	if err := LoadConfig(&cfg, writeConfig(t, appYAML)); err != nil {
 		t.Fatal(err)
 	}
-	pc := testdb.Config(t)
+	pc := testPool(t)
 	if setup != nil {
 		setup(pc)
 	}

@@ -1,7 +1,7 @@
 # lux-go - Go web framework: AuthCog, Postgres models, JSON API
 
 Package `lux` (`github.com/dux/lux-go/lux`) gives a Go app AuthCog sign-in, Postgres models with auto-migrate on [Bun](https://bun.uptrace.dev), per-model policies, cached exporters and a POST-only JSON API with generated CRUD and docs.
-Any client that speaks the JSON API works; `assets/` holds the browser client the Fez apps bundle (see [Browser client](#browser-client)).
+Any client that speaks the JSON API works; lux is server only and ships no browser code.
 A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example](#example)).
 
 | Path | What |
@@ -9,8 +9,7 @@ A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example
 | `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
 | `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
 | `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
-| `assets/` | the browser client (see [Browser client](#browser-client)) |
-| `lux/internal/testdb/` | per-test Postgres schemas |
+| `lux/luxtest/` | the test harness of an app (see [Testing an app](#testing-an-app)) |
 | `example/` | the todo app |
 
 ## Quick start
@@ -29,6 +28,9 @@ lux.Register[Project](app, "project")
 lux.UseUsers[User](app, findOrCreateUser)
 err = app.Run() // load views and locales (production), migrate, serve, graceful shutdown on SIGINT/SIGTERM
 ```
+
+`lux.New` reads the file itself.
+An app that loads its config first, to apply its own environment overrides, calls `lux.LoadConfig(&cfg, "config/config.yaml")` and then `lux.NewWithConfig(&cfg.Config)`.
 
 ## Config
 
@@ -157,7 +159,7 @@ Cache entries of the objects written inside drop when the outer transaction ends
 
 `lux.Page[T](c, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery)` returns one page, newest first, and the next cursor; the function adds the filters (`nil` = every row).
 
-`lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables (the `ui-table` Fez component): page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
+`lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables: page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
 A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access check.
 
 ## Shared store
@@ -425,8 +427,8 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1`, `SHA256Hex(s)`, `SHA1Hex(s)` (hex digests) |
 | `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too; IPv6 prefixes that embed or translate IPv4, i.e. IPv4-compatible, SIIT, NAT64, 6to4 and Teredo, are refused), 3 redirects, 15s; `PublicAddr(ip)`; `NewClient(allow)` is that client dialing only IPs `allow` accepts, `Do(client, req, maxBytes)` sends any request on it (scheme checked, `UserAgent` unless set, a body over `maxBytes` is an error, any status); apps set `fetch.UserAgent` |
 | `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
-| `lux/cdn` | `Store{R2, Dir, Dev, Prefix}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the resizing proxy so a foreign host never sees the viewer |
-| `lux/asset` | for a public dir with a front-end build: `URL(dir, name, dev)` is `/assets/<hashed>` from `<dir>/manifest.json` (read once in production, again on change in development), else `/assets/<name>?v=<mtime>`; `Hashed` the manifest entry, `Tag` the `<script>` or stylesheet `<link>`, `FaviconTags(dir, dev)` the favicon links versioned by the svg's hash |
+| `lux/cdn` | `Store{R2, Dir, Dev, Prefix, Resizer}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the image proxy `Resizer` (`<Resizer>/w<width>?<url>`) so a foreign host never sees the viewer, or to `u` without one |
+| `lux/asset` | for a public dir with a front-end build: `URL(dir, name, dev)` is `/assets/<hashed>` from `<dir>/manifest.json` (read once in production, again on change in development), else `/assets/<name>?v=<mtime>`; `Hashed` the manifest entry, `Tag` the `<script>` or stylesheet `<link>`, `FaviconTags(dir, dev)` the favicon links versioned by the svg's hash; `Serve(w, r, dir)` answers a GET or HEAD for a regular file under `dir` and reports whether it did, for an app that serves its public dir from `app.Before` ahead of its routes: `/assets/<name>.<8 hex>.<ext>` is cached for a year as immutable, any other file drops the `Cache-Control` set before the call |
 | `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |
 | `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |
 | `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`), `Int` (the leading integer, Ruby's `to_i`), `SplitList` (entries split on commas and whitespace, no blanks or duplicates), `NormalizeEmail` (lowercased, no whitespace), `PlainEmail` (one bare ASCII address, no display name, comment or quoting) |
@@ -435,25 +437,20 @@ Subpackages for what most apps need next to the framework; none of them needs an
 
 An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and builds the `cdn.Store` value from it where it uploads.
 
-## Browser client
+## Testing an app
 
-`assets/` is the browser half of lux: plain script files an app bundles, never served by lux itself.
+`lux/luxtest` is the harness lux's own tests run on; it does not import `lux`.
 
-* `core.js`: `Lux.csrf`, read from `<meta name="csrf-token">` on every access, so a pjax swap never leaves a stale token.
-* `dollar/`: the `$` DOM shim (`_dollar.js` first); `dollar_api.js` is `Api(path, params)`, the JSON API client, which sends `X-CSRF-Token` and returns a chain (`.info()`, `.done(fn)`, `.done(value)`, `.close()`, see its header).
-  A done value is `refresh`, `follow` (load `data.path`), `#id`, `/path/{key}` (`{key}` from `data`) or a handler name the app adds to `Api.doneHandlers` (`(response, data, node)`); `Api.runDone(value, response, data, node)` runs one for app code such as a form component, and `Api.fillPath(template, data)` is its `{key}` filler (URL-encoded, `null` when a key has no value).
-* `lib/`: `app_helpers.js`, `country_codes.js` (`window.data.country_codes`) and `sortable.js` (SortableJS).
+`luxtest.Pool(t, url)` is a pool config for the database at `url`, bound to a fresh schema that is dropped when the test ends, so tests run in parallel on one database.
+Build the app on it with `lux.NewWithPoolConfig(cfg, pool)`, then `app.Migrate(ctx)`.
 
-The app provides the globals they call: `Fez` (the runtime), `Toast` (error and info toasts) and `Dialog` (`Api(...).close()`).
-Bundle them from the module directory Go builds against (`go list -m`, which follows a `replace`), so the client always matches the server; with rollup:
+`luxtest.NewBrowser(t, srv)` is an HTTP client with a cookie jar on an `httptest.Server` serving `app.Handler()`.
+It reaches that server whatever host a URL names (`http://auth.lvh.me:3000/x`), so host routing and cookie domains work as in a browser, and it does not follow redirects.
+`Get(url)`, `Post(url, form)` (adds the `_csrf` field), `API(host, name, body)` (JSON, adds `X-CSRF-Token`) and `Do(req)` answer a `Response{Status, Body, Header, Location}`; `Header` is sent with every request.
+The token comes from `luxtest.CSRFPath`, a route the app registers in its tests:
 
-```js
-const luxGoAssets = path.join(execSync("go list -m -f '{{.Dir}}' github.com/dux/lux-go", { encoding: 'utf8' }).trim(), 'assets')
-const luxGo = { name: 'lux-go', resolveId: (id) => id.startsWith('lux-go/') ? path.join(luxGoAssets, id.slice(7)) : null }
-// plugins: [luxGo, nodeResolve(...), ...], then in the entry:
-// import 'lux-go/core.js'
-// import 'lux-go/dollar/_dollar.js'
-// import 'lux-go/dollar/dollar_api.js'
+```go
+app.Get(luxtest.CSRFPath, func(c *lux.Ctx) error { return c.Text(200, c.CSRF()) })
 ```
 
 ## Example
