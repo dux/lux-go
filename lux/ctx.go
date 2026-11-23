@@ -20,14 +20,15 @@ type Ctx struct {
 	// guests); app.Before hooks fill the rest.
 	Var map[string]any
 
-	ctx     context.Context // used when R is nil
-	userRef string
-	user    Model // loaded lazily from userRef when nil
-	system  bool
-	devUser bool     // the user came from the dev Bearer impersonation (resolveUser)
-	tx      *txState // set inside lux.Tx
-	sess    *Session // shared by copies; set per request, in memory for NewCtx
-	locale  string   // from the URL prefix or the session; "" = Config.Locale.Default
+	ctx        context.Context // used when R is nil
+	userRef    string
+	user       Model // loaded lazily from userRef when nil
+	system     bool
+	devUser    bool           // the user came from the dev Bearer impersonation (resolveUser)
+	tx         *txState       // set inside lux.Tx
+	sess       *Session       // shared by copies; set per request, in memory for NewCtx
+	locale     string         // from the URL prefix or the session; "" = Config.Locale.Default
+	apiResults map[string]any // the api template func's results by action and params
 }
 
 // setUser makes u the request's user, also as Var["current_user"].

@@ -36,6 +36,11 @@ func TestCompileHAML(t *testing.T) {
 			"<div>{{with .U}}{{.Name}}{{else}}guest{{end}}</div><p>x</p>",
 		},
 		{"range", "- range $i, $t := .Var.items\n  %li= $t", "{{range $i, $t := .Var.items}}<li>{{$t}}</li>{{end}}"},
+		{
+			"variable lines, also inside a block",
+			"- $o := .Var.org\n%p= $o\n- with .U\n  - $n := .Name\n  %b= $n\n%i x",
+			"{{$o := .Var.org}}<p>{{$o}}</p>{{with .U}}{{$n := .Name}}<b>{{$n}}</b>{{end}}<i>x</i>",
+		},
 		{"comment skips nested lines", "-# note\n  %p hidden\n    deeper\n%p shown", "<p>shown</p>"},
 		{
 			"no whitespace after a tag, one space after text",
@@ -93,6 +98,7 @@ func TestCompileHAMLErrors(t *testing.T) {
 		{"else without if", "%p\n- else", "line 2: else without if"},
 		{"else at the wrong depth", "- if .A\n  %p a\n  - else", "line 3: else without if"},
 		{"unknown control", "- each .X", `line 1: unknown control "each"`},
+		{"indent under a variable", "- $x := .A\n  %p y", "line 2: unexpected indentation"},
 		{"void with inline content", "%br x", "line 1: void element br cannot have content"},
 		{"void with nested lines", "%img/\n  x", "line 2: void element img cannot have content"},
 		{"unquoted ruby value", "%a{href: /x} go", "line 1: bad attribute syntax"},

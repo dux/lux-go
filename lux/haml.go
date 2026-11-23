@@ -95,6 +95,13 @@ func compileHAML(src string) (string, error) {
 			comment = indent
 			continue
 		}
+		if strings.HasPrefix(body, "- $") {
+			// a template variable: lives until the end of the block it is in, like {{$x := ...}}
+			closeTo(indent, true)
+			b.WriteString("{{" + strings.TrimSpace(body[2:]) + "}}")
+			textBefore = false
+			continue
+		}
 		if strings.HasPrefix(body, "- ") {
 			closeTo(indent, true)
 			word, expr, _ := strings.Cut(strings.TrimSpace(body[2:]), " ")

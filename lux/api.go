@@ -181,11 +181,9 @@ type failure struct {
 	Error *Error `json:"error"`
 }
 
+// runAction is POST /api/<name>: the HTTP half (Origin, body), then callAction.
 func (a *App) runAction(c *Ctx, act *action) (any, error) {
 	r := c.R
-	if !act.Public && c.UserRef() == "" {
-		return nil, Unauthorized("log in first")
-	}
 	if origin := r.Header.Get("Origin"); origin != "" {
 		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
 			return nil, Forbidden("cross-origin request")
@@ -193,8 +191,20 @@ func (a *App) runAction(c *Ctx, act *action) (any, error) {
 	}
 	// Content-Type is checked once the body is read: an empty body needs none, since SameSite=Lax
 	// cookies and the Origin check already keep cross-site form posts out.
-	fields, err := readParams(c.W, r, act)
+	fields, err := readJSONBody(c.W, r)
 	if err != nil {
+		return nil, err
+	}
+	return a.callAction(c, act, fields)
+}
+
+// callAction runs act for c with fields after every check a call gets: the login, the params and
+// the APIBefore hooks. POST /api and the api template func both go through it.
+func (a *App) callAction(c *Ctx, act *action, fields map[string]json.RawMessage) (any, error) {
+	if !act.Public && c.UserRef() == "" {
+		return nil, Unauthorized("log in first")
+	}
+	if err := checkParams(act, fields); err != nil {
 		return nil, err
 	}
 	for _, h := range a.apiBefore {
@@ -205,10 +215,50 @@ func (a *App) runAction(c *Ctx, act *action) (any, error) {
 	return act.call(c, fields)
 }
 
-// readParams decodes the body as one JSON object and checks it against the action's params:
-// unknown keys are refused, null is absent unless the param is Nullable, and type and required
-// errors come back together.
-func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string]json.RawMessage, error) {
+// apiCall is the "api" template func: {{api $ "group/action" "key" value ...}} runs the action
+// for the page's user with every check of POST /api/group/action and returns its result as Go
+// data; a refusal fails the page with its status. The same call again in one request reuses the
+// first result.
+func (a *App) apiCall(data any, name string, pairs ...any) (any, error) {
+	c, err := PageCtx(data, "api")
+	if err != nil {
+		return nil, err
+	}
+	act, ok := a.actions[name]
+	if !ok {
+		return nil, fmt.Errorf("lux: api: no action %s", name)
+	}
+	if len(pairs)%2 != 0 {
+		return nil, fmt.Errorf("lux: api %s: params come as key, value pairs", name)
+	}
+	fields := make(map[string]json.RawMessage, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		key, ok := pairs[i].(string)
+		if !ok {
+			return nil, fmt.Errorf("lux: api %s: param name %v is not a string", name, pairs[i])
+		}
+		if fields[key], err = json.Marshal(pairs[i+1]); err != nil {
+			return nil, fmt.Errorf("lux: api %s: param %s: %w", name, key, err)
+		}
+	}
+	sorted, _ := json.Marshal(fields) // map keys come out sorted
+	memo := name + string(sorted)
+	if v, ok := c.apiResults[memo]; ok {
+		return v, nil
+	}
+	v, err := a.callAction(c, act, fields)
+	if err != nil {
+		return nil, err
+	}
+	if c.apiResults == nil {
+		c.apiResults = map[string]any{}
+	}
+	c.apiResults[memo] = v
+	return v, nil
+}
+
+// readJSONBody decodes the body as one JSON object, empty when there is no body.
+func readJSONBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	if err != nil {
 		return nil, Invalid("the body must be at most 1 MiB")
@@ -222,13 +272,19 @@ func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string
 			return nil, Invalid("the body must be one JSON object")
 		}
 	}
+	return fields, nil
+}
+
+// checkParams checks fields against act's params: unknown keys are refused, null is absent
+// (dropped) unless the param is Nullable, and type and required errors come back together.
+func checkParams(act *action, fields map[string]json.RawMessage) error {
 	params := map[string]Param{}
 	for _, p := range act.params {
 		params[p.Name] = p
 	}
 	for key, value := range fields {
 		if _, ok := params[key]; !ok {
-			return nil, Invalid(fmt.Sprintf("%s takes no param %q; it takes: %s", act.Name, key, paramNames(act)))
+			return Invalid(fmt.Sprintf("%s takes no param %q; it takes: %s", act.Name, key, paramNames(act)))
 		}
 		if string(value) == "null" && !params[key].Nullable {
 			delete(fields, key)
@@ -252,9 +308,9 @@ func readParams(w http.ResponseWriter, r *http.Request, act *action) (map[string
 	}
 	if len(msgs) > 0 {
 		bad.Message = strings.Join(msgs, ", ")
-		return nil, bad
+		return bad
 	}
-	return fields, nil
+	return nil
 }
 
 func typeOK(kind string, value json.RawMessage) bool {

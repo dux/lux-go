@@ -239,6 +239,56 @@ func TestAPIBefore(t *testing.T) {
 	}
 }
 
+// The api template func runs an action like POST /api does, with the same refusals, and runs a
+// repeated call once per request.
+func TestAPITemplateFunc(t *testing.T) {
+	runs := 0
+	views := writeViews(t, map[string]string{
+		"main/echo.html":    `{{with api $ "util/echo" "text" "hi" "tags" .Var.tags}}{{.Text}} {{len .Tags}}{{end}}|{{(api $ "util/echo" "tags" .Var.tags "text" "hi").Text}}`,
+		"main/unknown.html": `{{api $ "util/echo" "text" "a" "nope" 1}}`,
+		"main/hooked.html":  `{{api $ "util/echo" "text" "secret"}}`,
+		"main/odd.html":     `{{api $ "util/echo" "text"}}`,
+		"main/show.html":    `{{api $ "project/show" "ref" "missing"}}`,
+	})
+	app := newApp(t, nil, func(a *App) {
+		a.Config.Views = views
+		API(a, Spec{Name: "util/echo", Summary: "Echoes.", Public: true}, func(c *Ctx, p echoParams) (any, error) {
+			runs++
+			return p, nil
+		})
+		a.APIBefore(func(c *Ctx, name string, p APIParams) error {
+			if p.String("text") == "secret" {
+				return Forbidden("not that one")
+			}
+			return nil
+		})
+		a.Before(func(c *Ctx) error {
+			c.Var["tags"] = []string{"a", "b"}
+			return nil
+		})
+		a.Get("/v/{name...}", func(c *Ctx) error { return c.RenderIn("", c.Param("name")) })
+	})
+	createUser(t, app, "ann@example.com", "Ann")
+
+	if rec := get(app, "/v/main/echo", ""); rec.Code != 200 || rec.Body.String() != "hi 2|hi" || runs != 1 {
+		t.Errorf("echo = %d %q, ran %d times", rec.Code, rec.Body, runs)
+	}
+	for _, tc := range []struct {
+		path, as string
+		status   int
+	}{
+		{"/v/main/unknown", "", 400},
+		{"/v/main/hooked", "", 403},
+		{"/v/main/odd", "", 500},
+		{"/v/main/show", "", 401},
+		{"/v/main/show", "ann@example.com", 404},
+	} {
+		if rec := get(app, tc.path, tc.as); rec.Code != tc.status {
+			t.Errorf("%s as %q = %d %q, want %d", tc.path, tc.as, rec.Code, rec.Body, tc.status)
+		}
+	}
+}
+
 func TestOnlyLimitsGeneratedActions(t *testing.T) {
 	app := newApp(t, nil, func(a *App) { Register[itemV1](a, "item", Only("show")) })
 	createUser(t, app, "ann@example.com", "Ann")

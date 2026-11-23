@@ -243,6 +243,17 @@ app.APIBefore(func(c *lux.Ctx, name string, p lux.APIParams) error {
 })
 ```
 
+Pages read through the same actions: the built-in `{{api $ "group/action" "key" value ...}}` runs an action for the page's user and returns its result as Go data, so a template reads the Go fields (`.Name`), not the JSON keys.
+The params are key, value pairs and go through every check of `POST /api/group/action`: the login (unless `Public`), the param types, unknown and required params, and the `APIBefore` hooks.
+A refusal fails the page with its status (401, 403, 404, 400), and an unknown action or odd pairs fail it with a 500.
+The same call (name and params, in any order) again in one request returns the first result without running the action.
+The route then only picks the view, and a client that needs the data live calls the same action.
+
+```haml
+- with api $ "project/show" "ref" (.Param "ref")
+  %h1= .Name
+```
+
 ## Auth
 
 `GET /authcog` (`auth.path`) sends the browser to AuthCog and finishes the sign-in when it comes back; `redirect_to` picks the page to land on.
@@ -338,6 +349,7 @@ Templates are `html/template` with `c` as their data; the layout also gets the r
 `{{partial "shared/card" .Var.item}}` renders `views/shared/card.{html,haml,md}` with that data, and partials may call partials.
 `app.Funcs(template.FuncMap{...})`, called before `Run`, adds funcs to every page, layout and partial.
 A func that needs the request takes the page data as its first arg (`{{myFunc $}}`): `lux.PageCtx(data, "myFunc")` is its `*lux.Ctx` in a page and a layout alike, else an error naming the func.
+The built-in `api` func reads data through an API action (see API).
 
 ```html
 <title>{{.Var.title}} - {{.Var.app_name}}</title>
@@ -372,7 +384,7 @@ Fez pjax keeps that on navigation: it runs a response's inline scripts only when
 \- a line starting with a dash
 ```
 
-Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:underline`), `.class` or `#id` alone for a `div`, `{ruby: "attrs", 'quoted-key': 'single', size: 14, flag: true}` or `(html="attrs" single='x' flag)` (both may continue on the next lines until they close), `%tag= expr`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `-#`, `\` and the filters `:javascript` (`<script nonce="{{cspNonce $}}">`), `:css` (`<style>`), `:plain` and `:preserve` (the indented lines as is, newlines kept); any other line is template text.
+Supported: `!!!`, `%tag.class#id` (`:` allowed, for variants such as `.hover:underline`), `.class` or `#id` alone for a `div`, `{ruby: "attrs", 'quoted-key': 'single', size: 14, flag: true}` or `(html="attrs" single='x' flag)` (both may continue on the next lines until they close), `%tag= expr`, `= expr`, `- if`/`- else if`/`- else`/`- with`/`- range` (with `{{end}}` added by indentation), `- $name := expr` (a template variable until the end of the block it is in), `-#`, `\` and the filters `:javascript` (`<script nonce="{{cspNonce $}}">`), `:css` (`<style>`), `:plain` and `:preserve` (the indented lines as is, newlines kept); any other line is template text.
 Ruby code, `#{}` interpolation, `&=`/`!=`, `|` multiline, whitespace markers, nested `data: {}` hashes and other filters are not.
 Output has no whitespace between lines; a line after text (not a tag) gets one space, so two text lines stay two words.
 
