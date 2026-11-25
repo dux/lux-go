@@ -4,25 +4,22 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-// localeApp has en and hr in the lux-fw file format; GET /t shows the locale, the routed path
-// and the translations.
-func localeApp(t *testing.T) (*App, string) {
+// localeApp has en as a .txt and hr as a .yaml file; GET /t shows the locale, the routed path and
+// the translations.
+func localeApp(t *testing.T) *App {
 	t.Helper()
 	dir := writeViews(t, map[string]string{
-		"auth/en.txt": "title: Sign in\nhello: Hi %{name}\nonly_en:  two spaces\n\nno colon here\nurl: https://x.test\r\n",
-		"auth/hr.txt": "title: Prijava\nhello: Bok %{name}\n",
+		"auth/en.txt":  "title: Sign in\nhello: Hi %{name}\nonly_en: English\n",
+		"auth/hr.yaml": "title: Prijava\nhello: Bok %{name}\n",
 	})
 	views := writeViews(t, map[string]string{
 		"main/t.html": `{{.Locale}}|{{.Var.path}}|{{.T "auth.title"}}|{{.T "auth.hello" "name" "<Ana>"}}|{{.LocalePath "en"}}`,
 	})
-	app := newApp(t, nil, func(a *App) {
+	return newApp(t, nil, func(a *App) {
 		a.Config.Views = views
 		a.Config.Locale.Available = []string{"en", "hr"}
 		a.Config.Locale.Dir = dir
@@ -31,77 +28,39 @@ func localeApp(t *testing.T) (*App, string) {
 			return c.RenderIn("", "main/t")
 		})
 	})
-	return app, dir
 }
 
-// Production answers the same from the files it reads at boot.
+// c.T translates in the request's locale and falls back to the default; the lookup rules are
+// tested in lux/locale.
 func TestT(t *testing.T) {
-	app, _ := localeApp(t)
+	app := localeApp(t)
 	c := app.NewCtx(context.Background())
 	hr := app.NewCtx(context.Background())
 	hr.locale = "hr"
-	for _, env := range []string{"test", "production"} {
-		app.Config.Env = env
-		for _, tc := range []struct {
-			name string
-			c    *Ctx
-			key  string
-			args []any
-			want string
-		}{
-			{"default locale", c, "auth.title", nil, "Sign in"},
-			{"current locale", hr, "auth.title", nil, "Prijava"},
-			{"interpolation", hr, "auth.hello", []any{"name", "Ana"}, "Bok Ana"},
-			{"falls back to the default locale", hr, "auth.only_en", nil, " two spaces"},
-			{"colon in the value", c, "auth.url", nil, "https://x.test"},
-			{"missing", hr, "auth.nope", nil, "[auth.nope]"},
-			{"missing namespace", c, "nope.title", nil, "[nope.title]"},
-			{"not namespaced", c, "title", nil, "[title]"},
-			{"fallback arg", hr, "auth.nope", []any{"fallback", "Hey %{name}", "name", "Jo"}, "Hey Jo"},
-			{"fallback unused when found", c, "auth.title", []any{"fallback", "x"}, "Sign in"},
-			{"unknown var stays", c, "auth.hello", []any{"who", "x"}, "Hi %{name}"},
-		} {
-			if got := tc.c.T(tc.key, tc.args...); got != tc.want {
-				t.Errorf("%s %s: T(%q, %v) = %q, want %q", env, tc.name, tc.key, tc.args, got, tc.want)
-			}
+	for _, tc := range []struct {
+		c    *Ctx
+		key  string
+		args []any
+		want string
+	}{
+		{c, "auth.title", nil, "Sign in"},
+		{hr, "auth.hello", []any{"name", "Ana"}, "Bok Ana"},
+		{hr, "auth.only_en", nil, "English"},
+		{hr, "auth.nope", nil, "[auth.nope]"},
+	} {
+		if got := tc.c.T(tc.key, tc.args...); got != tc.want {
+			t.Errorf("%s: T(%q, %v) = %q, want %q", tc.c.Locale(), tc.key, tc.args, got, tc.want)
 		}
 	}
 }
 
-// Development re-reads a changed file; production reads every file once, so a file first used
-// after it changed still answers the boot version.
-func TestTReloadsInDevelopment(t *testing.T) {
-	app, dir := localeApp(t)
-	c := app.NewCtx(context.Background())
-	hr := app.NewCtx(context.Background())
-	hr.locale = "hr"
-	write := func(name, body string, at time.Time) {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := c.T("auth.title"); got != "Sign in" {
-		t.Fatalf("first read = %q", got)
-	}
-	write("auth/en.txt", "title: Log in\n", time.Now().Add(time.Hour))
-	if got := c.T("auth.title"); got != "Log in" {
-		t.Errorf("after the edit = %q", got)
-	}
+// A locale file that does not parse fails the production load, so Run refuses to boot.
+func TestLoadFilesRefusesABrokenLocale(t *testing.T) {
+	dir := writeViews(t, map[string]string{"auth/en.yaml": "title: [\n"})
+	app := newApp(t, nil, func(a *App) { a.Config.Locale.Dir = dir })
 	app.Config.Env = "production"
-	if got := c.T("auth.title"); got != "Log in" {
-		t.Fatalf("production first read = %q", got)
-	}
-	write("auth/en.txt", "title: Enter\n", time.Now().Add(2*time.Hour))
-	write("auth/hr.txt", "title: Ulaz\n", time.Now().Add(2*time.Hour))
-	if got := c.T("auth.title"); got != "Log in" {
-		t.Errorf("production reread the file: %q", got)
-	}
-	if got := hr.T("auth.title"); got != "Prijava" {
-		t.Errorf("production read hr.txt after boot: %q", got)
+	if err := app.loadFiles(); err == nil || !strings.Contains(err.Error(), "auth/en.yaml") {
+		t.Errorf("loadFiles = %v, want an error naming auth/en.yaml", err)
 	}
 }
 
@@ -121,7 +80,7 @@ func localeGet(t *testing.T, app *App, path string, cookies []*http.Cookie) (int
 }
 
 func TestLocaleDetection(t *testing.T) {
-	app, _ := localeApp(t)
+	app := localeApp(t)
 	var jar []*http.Cookie
 	for _, tc := range []struct {
 		path string
@@ -148,7 +107,7 @@ func TestLocaleDetection(t *testing.T) {
 }
 
 func TestLocaleOff(t *testing.T) {
-	app, _ := localeApp(t)
+	app := localeApp(t)
 	app.Config.Locale.Available = nil
 	if code, _, _ := localeGet(t, app, "/hr/t", nil); code != 404 {
 		t.Errorf("/hr/t with locales off = %d, want 404", code)

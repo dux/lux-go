@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dux/lux-go/lux/cache"
+	"github.com/dux/lux-go/lux/locale"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,11 +49,12 @@ type App struct {
 	views   map[string]*view // production only, filled by loadFiles
 	funcs   template.FuncMap
 
-	localeFiles localeFiles
-	loadOnce    sync.Once
-	loadErr     error
-	mailSlots   chan struct{} // one per running background send
-	mailWG      sync.WaitGroup
+	translations     *locale.Catalog // built by locales on first use
+	translationsOnce sync.Once
+	loadOnce         sync.Once
+	loadErr          error
+	mailSlots        chan struct{} // one per running background send
+	mailWG           sync.WaitGroup
 
 	aead         cipher.AEAD // seals the session cookie
 	csrfExempt   []string    // path prefixes

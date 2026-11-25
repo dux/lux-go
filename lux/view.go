@@ -50,7 +50,7 @@ func (a *App) view(name string) (*view, error) {
 func (a *App) loadFiles() error {
 	a.loadOnce.Do(func() {
 		if a.loadErr = a.loadViews(); a.loadErr == nil {
-			a.loadErr = a.localeFiles.load(a.Config.Locale.Dir)
+			a.loadErr = a.locales().Load()
 		}
 	})
 	return a.loadErr

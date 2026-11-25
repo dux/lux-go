@@ -1,7 +1,8 @@
 # lux-go
 
-* Library in `./lux`, one topic per file (`db.go` writes, `policy.go` Can/CanSet, `crud.go` generated actions, `page.go` Scope/list, `table.go` numbered pages, `live.go` soft-delete loaders, `pjax.go`, `api.go`, `docs.go` the /api guide).
-* `./lux/<pkg>` subpackages (`cdn`, `crypt`, `fetch`, `img`, `ptr`, `random`, `text`, `cache`) are app helpers that need no `App`. Server code shared by 2+ apps belongs here.
+* Library in `./lux`, one topic per file (`db.go` writes, `policy.go` Can/CanSet, `crud.go` generated actions, `page.go` Scope/list, `table.go` numbered pages, `live.go` soft-delete loaders, `locale.go` the request's locale and `c.T`, `pjax.go`, `api.go`, `docs.go` the /api guide).
+* `./lux/<pkg>` subpackages (`cdn`, `crypt`, `fetch`, `img`, `locale`, `ptr`, `random`, `text`, `cache`) are app helpers that need no `App`. Server code shared by 2+ apps belongs here.
+* Translations: `./lux/locale` owns the files and the lookup (`<topic>/<lang>.txt` in the lux-fw format or `.yaml`, one parser per extension); `./lux/locale.go` only picks the request's locale and hands `c.T` to it.
 * Server only: no browser code lives here. Each app owns its client and speaks the wire contracts the README documents (JSON envelope, `X-CSRF-Token`, `X-Pjax-Layout`, `TablePage`, `manifest.json`).
 * `./README.md` is the only reference: read it before changing behavior, and update its section in the same change.
 * `./example` is the demo app; a feature the example uses gets a row in the README table "Where each feature is used".

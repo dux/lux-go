@@ -8,7 +8,7 @@ A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example
 | --- | --- |
 | `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
 | `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
-| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
+| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/locale/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
 | `lux/luxtest/` | the test harness of an app (see [Testing an app](#testing-an-app)) |
 | `example/` | the todo app |
 
@@ -64,7 +64,7 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 | `api.docs` | `true` |
 | `locale.default` | `en` (see [Locale](#locale)) |
 | `locale.available` | none: no `/<lang>` detection |
-| `locale.dir` | `config/locales` |
+| `locale.dir` | `config/locales`: `<topic>/<lang>.txt` or `.yaml` |
 | `mail.from` | required with `mail.smtp.host` (see [Mail](#mail)) |
 | `mail.smtp.host` | off: mail goes to `./tmp/mail` |
 | `mail.smtp.port` | `587` |
@@ -401,16 +401,44 @@ locale:
   dir: config/locales  # default
 ```
 
-Translations are the lux-fw files `<dir>/<namespace>/<lang>.txt`, one `key: value` per line (blank lines and lines without `:` are skipped):
+Translations are grouped by topic, one folder per topic and one file per language: `<dir>/<topic>/<lang>.txt` or `<dir>/<topic>/<lang>.yaml`.
+The extension picks the format, and topics (even languages of one topic) may mix them:
+
+```
+config/locales/
+  auth/en.txt   auth/hr.txt
+  main/en.yaml  main/hr.yaml
+  admin/en.txt  admin/hr.yaml
+```
+
+`.txt` is the lux-fw format, one `key: value` per line (blank lines and lines without `:` are skipped):
 
 ```
 continue_to: Continue to %{name}
-title: Sign in
+profile.title: Profile
 ```
 
-`c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in `auth/<locale>.txt`, then in the default locale's file, then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`.
+`.yaml` is a map of keys; nested maps are flattened to dotted keys, so `main.profile.title` is read from:
+
+```yaml
+# comments are fine
+profile:
+  title: Profile
+greet: "%{name} is here"  # quoted: starts with %
+terms: |
+  Several lines,
+  newlines kept.
+```
+
+Values are the text as written (`1.0` stays `1.0`, `yes` stays `yes`), an empty value or `null` is `""`.
+Quote a value that starts with `%`, `{`, `[`, `*`, `&`, `!`, `@` or a backtick, or contains `: ` or ` #`.
+A list, a merge key (`<<`), a key defined twice (`a: {b: x}` next to `a.b: y`) or a file that does not parse is an error with its file and line, and so is a topic with both `<lang>.txt` and `<lang>.yaml`.
+
+`c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in the `auth` file of the request's locale, then in the default locale's file (`.txt` and `.yaml` fall back to each other), then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`.
 Templates call `{{.T "auth.title"}}`.
-Development re-reads a file when it changes; production reads them all once, with the views.
+Development re-reads a file when it changes and logs a broken one, whose keys then show the `[key]` marker; production reads them all once, with the views, and a broken file stops `Run`.
+
+Code without an `App` (a CLI, another Go app) uses the package directly: `locale.New(dir, "en", reload)` is the catalog, `cat.T("hr", "auth.title", args...)` the same lookup, `cat.Load()` reads and checks every file once (without reload, `T` calls it first).
 
 A leading `/<lang>` path segment for an available locale is stripped before routing (`/hr/profile` runs the `/profile` route) and remembered in the session key `locale`; without it the session's locale applies, else the default.
 `c.Locale()` is the code, `c.LocalePath("hr")` the current path and query under `/hr` for a language switcher.
@@ -445,6 +473,7 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |
 | `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`), `Int` (the leading integer, Ruby's `to_i`), `SplitList` (entries split on commas and whitespace, no blanks or duplicates), `NormalizeEmail` (lowercased, no whitespace), `PlainEmail` (one bare ASCII address, no display name, comment or quoting) |
 | `lux/link` | hosts: `BareHost` (no port, lowercased), `InDomains(host, domains)` (one of them or a subdomain), `SplitHost` (subdomain, registrable domain), `HostPort(host, port)`, `Port(url)`; `SafePath(v)` (a same-site path to redirect to, else `""`); `EscapeForm` (Rack's `escape`, space `+`), `EscapeURIComponent` (space `%20`); `WithQuery(base, pairs...)` (the non-blank `[2]string` pairs appended form-escaped); `FirstValues(url.Values)` |
+| `lux/locale` | `New(dir, def, reload)`: the `<topic>/<lang>.txt` or `.yaml` translations behind `c.T`, with `T(lang, key, args...)` and `Load()` (see [Locale](#locale)) |
 | `lux/jwks` | `Set` (a JWKS document) and its `Signing()` keys by key id, `Key.PublicKey()` (RSA, EC P-256/384/521, a point off the curve refused) |
 
 An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and builds the `cdn.Store` value from it where it uploads.
