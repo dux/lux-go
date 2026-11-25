@@ -121,3 +121,11 @@ func AsUser(c *Ctx, user Model) *Ctx {
 	cp.userRef, cp.user = user.record().Ref, user
 	return &cp
 }
+
+// WithLocale returns a copy of c that translates and renders in lang, for a job that writes to
+// someone in their language.
+func WithLocale(c *Ctx, lang string) *Ctx {
+	cp := *c
+	cp.locale = lang
+	return &cp
+}

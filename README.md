@@ -442,6 +442,7 @@ Code without an `App` (a CLI, another Go app) uses the package directly: `locale
 
 A leading `/<lang>` path segment for an available locale is stripped before routing (`/hr/profile` runs the `/profile` route) and remembered in the session key `locale`; without it the session's locale applies, else the default.
 `c.Locale()` is the code, `c.LocalePath("hr")` the current path and query under `/hr` for a language switcher.
+A job with no request picks the language itself: `lux.WithLocale(c, "hr")` is a copy of `c` that translates and renders in `hr` (a mail in the reader's language).
 
 ## Mail
 
