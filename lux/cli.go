@@ -52,7 +52,7 @@ type Command struct {
 }
 
 var builtinCommands = []Command{
-	{Name: "serve", Summary: "serves until SIGINT or SIGTERM (the default command)",
+	{Name: "serve", Summary: "serves until SIGINT or SIGTERM",
 		Run: func(_ context.Context, app *App, _ []string) error { return app.Run() }},
 	{Name: "migrate", Summary: "migrates the schema, then runs the OnMigrate steps",
 		Run: func(ctx context.Context, app *App, _ []string) error { return app.Migrate(ctx) }},
@@ -65,12 +65,12 @@ var builtinCommands = []Command{
 		}},
 }
 
-// Main is an app's main: it runs the command named by the first argument (serve when none) on
+// Main is an app's main: it runs the command named by the first argument (help when none) on
 // the app boot builds, then exits 1 on an error. The commands are serve, migrate, seed, help and
 // cmds. It loads .env first and refuses to start without LUX_ENV, because LoadConfig falls back
 // to development (dev sign-in, open trust) and a server whose .env lost it must not start so.
 func Main(boot func() (*App, error), cmds ...Command) {
-	name, args := "serve", os.Args[1:]
+	name, args := "help", os.Args[1:]
 	if len(args) > 0 {
 		name, args = args[0], args[1:]
 	}
@@ -118,12 +118,8 @@ func printCommands(out io.Writer, cmds []Command) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "commands:")
 	for _, c := range cmds {
-		name := c.Name
-		if name == "serve" {
-			name = "[serve]"
-		}
-		fmt.Fprintf(w, "  bin/app %s\t%s\n", name, c.Summary)
+		fmt.Fprintf(w, "  bin/app %s\t%s\n", c.Name, c.Summary)
 	}
-	fmt.Fprintf(w, "  bin/app help\tlists the commands\n")
+	fmt.Fprintf(w, "  bin/app help\tlists the commands (bin/app alone does too)\n")
 	return w.Flush()
 }

@@ -42,15 +42,15 @@ An app that loads its config first, to apply its own environment overrides, call
 
 ## Commands
 
-`lux.Main(boot, cmds...)` is an app's `main`: it runs the command named by the first argument on the app `boot` builds, and exits 1 on an error.
+`lux.Main(boot, cmds...)` is an app's `main`: it runs the command named by the first argument (`help` when there is none) on the app `boot` builds, and exits 1 on an error.
 It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, so a server whose `.env` lost it never starts in development.
 
 | Command | What |
 | --- | --- |
-| `serve` | the default: `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
+| `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
 | `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
-| `help` | lists the commands, each as `bin/app <command>` |
+| `help` | lists the commands, each as `bin/app <command>`; a bare `bin/app` does the same |
 
 An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
 A name may be defined once, so an app cannot replace a built-in.
@@ -584,7 +584,7 @@ app.Get(luxtest.CSRFPath, func(c *lux.Ctx) error { return c.Text(200, c.CSRF()) 
 bin/example
 ```
 
-It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`go run .` in `./example`; set `PORT` to move it off 3000).
+It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`go run . serve` in `./example`; set `PORT` to move it off 3000).
 In development the app migrates and seeds on start (`OnServe`): the dev user with a "Getting started" list and a "Groceries" list shared with Ana Friend (`ana@example.com`), once.
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.

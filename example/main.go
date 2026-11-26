@@ -330,7 +330,7 @@ func boot() (*lux.App, error) {
 	registerRoutes(app)
 
 	app.OnSeed(seed)
-	// development seeds on every start, so `go run .` opens a working app
+	// development seeds on every start, so `bin/example` opens a working app
 	app.OnServe(func(ctx context.Context, app *lux.App) error {
 		if !cfg.Dev() {
 			return nil

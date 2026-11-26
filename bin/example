@@ -1,7 +1,8 @@
 #!/bin/sh
-# runs the example app on http://lvh.me:3000, creating lux_go_example if missing (it seeds itself)
+# serves the example app on http://lvh.me:3000, creating lux_go_example if missing (args: a command)
 set -e
 cd "$(dirname "$0")/../example"
 createdb lux_go_example 2>/dev/null || true
 export LUX_ENV="${LUX_ENV:-development}"
+[ $# -eq 0 ] && set -- serve
 exec go run . "$@"
