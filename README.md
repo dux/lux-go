@@ -22,15 +22,56 @@ type AppConfig struct {
 }
 
 var cfg AppConfig
-app, err := lux.New(&cfg) // reads ./config/config.yaml, connects to Postgres
-lux.Register[User](app, "user")
-lux.Register[Project](app, "project")
-lux.UseUsers[User](app, findOrCreateUser)
-err = app.Run() // load views and locales (production), migrate, serve, graceful shutdown on SIGINT/SIGTERM
+
+func main() { lux.Main(boot) } // bin/app serve|migrate|seed|help
+
+func boot() (*lux.App, error) {
+	app, err := lux.New(&cfg) // reads ./config/config.yaml, connects to Postgres
+	if err != nil {
+		return nil, err
+	}
+	lux.Register[User](app, "user")
+	lux.Register[Project](app, "project")
+	lux.UseUsers[User](app, findOrCreateUser)
+	return app, nil
+}
 ```
 
 `lux.New` reads the file itself.
 An app that loads its config first, to apply its own environment overrides, calls `lux.LoadConfig(&cfg, "config/config.yaml")` and then `lux.NewWithConfig(&cfg.Config)`.
+
+## Commands
+
+`lux.Main(boot, cmds...)` is an app's `main`: it runs the command named by the first argument on the app `boot` builds, and exits 1 on an error.
+It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, so a server whose `.env` lost it never starts in development.
+
+| Command | What |
+| --- | --- |
+| `serve` | the default: `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
+| `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
+| `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
+| `help` | lists the commands with their summaries |
+
+An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
+A name may be defined once, so an app cannot replace a built-in.
+Add the steps where the app registers its models, so a test app built the same way gets them too:
+
+```go
+app.OnMigrate(createSystemUser) // after the schema, on every migrate: idempotent rows and data fixes
+app.OnSeed(seedDemo)            // development demo data
+app.OnServe(startSyncLoop)      // after migrating, before listening; ctx ends at shutdown
+```
+
+Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server.
+The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`:
+
+```sh
+#!/bin/sh
+# runs the app: go run in a checkout, the compiled binary in a release (no go.mod there)
+cd "$(dirname "$0")/.."
+[ -f go.mod ] && exec go run . "$@"
+exec ./bin/compiled/app "$@"
+```
 
 ## Config
 
@@ -504,7 +545,7 @@ An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and bui
 `lux/luxtest` is the harness lux's own tests run on; it does not import `lux`.
 
 `luxtest.Pool(t, url)` is a pool config for the database at `url`, bound to a fresh schema that is dropped when the test ends, so tests run in parallel on one database.
-Build the app on it with `lux.NewWithPoolConfig(cfg, pool)`, then `app.Migrate(ctx)`.
+Build the app on it with `lux.NewWithPoolConfig(cfg, pool)`, then `app.Migrate(ctx)`, which runs its `OnMigrate` steps too.
 
 `luxtest.NewBrowser(t, srv)` is an HTTP client with a cookie jar on an `httptest.Server` serving `app.Handler()`.
 It reaches that server whatever host a URL names (`http://auth.lvh.me:3000/x`), so host routing and cookie domains work as in a browser, and it does not follow redirects.
@@ -522,7 +563,7 @@ make example
 ```
 
 It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`cd example && go run .`; set `PORT` to move it off 3000).
-In development the app migrates and seeds on start: the dev user with a "Getting started" list and a "Groceries" list shared with Ana Friend (`ana@example.com`), once.
+In development the app migrates and seeds on start (`OnServe`): the dev user with a "Getting started" list and a "Groceries" list shared with Ana Friend (`ana@example.com`), once.
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
 
@@ -557,6 +598,7 @@ Where each feature is used:
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
 | `c.Var`, `app.Before`, `c.Render` | `/about` (`views/main/about.haml` in `views/layouts/main.html`), `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
+| `Main`, `OnSeed`, `OnServe` | `main` and `boot`; `seed` is the `seed` command and runs on every start in development |
 | Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 
 ## Development

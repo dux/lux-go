@@ -66,6 +66,8 @@ type App struct {
 
 	apiBefore []func(c *Ctx, name string, params APIParams) error // APIBefore hooks
 
+	onMigrate, onSeed, onServe []Hook // OnMigrate, OnSeed, OnServe
+
 	mu      sync.Mutex
 	started bool
 	handler http.Handler
@@ -326,7 +328,7 @@ func (w *missWriter) Write(b []byte) (int, error) {
 }
 
 // Migrate creates missing tables, columns and indexes for every registered model, and lux_kv
-// (see KV).
+// (see KV), then runs the OnMigrate steps.
 func (a *App) Migrate(ctx context.Context) error {
 	if err := migrateKV(ctx, a.pool); err != nil {
 		return fmt.Errorf("lux: migrate lux_kv: %w", err)
@@ -336,7 +338,7 @@ func (a *App) Migrate(ctx context.Context) error {
 			return fmt.Errorf("lux: migrate %s: %w", s.table, err)
 		}
 	}
-	return nil
+	return a.runHooks(ctx, a.onMigrate)
 }
 
 // Server timeouts. lux serves no streams, so the write deadline (which runs from the request
@@ -349,8 +351,9 @@ const (
 	serverIdleTimeout       = 120 * time.Second // keep-alive between requests
 )
 
-// Run loads the views and locales in production, migrates (when db.migrate), listens for cache
-// invalidations and serves until SIGINT or SIGTERM, then shuts down gracefully.
+// Run loads the views and locales in production, migrates (when db.migrate), runs the OnServe
+// hooks, listens for cache invalidations and serves until SIGINT or SIGTERM, then shuts down
+// gracefully.
 func (a *App) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -364,6 +367,9 @@ func (a *App) Run() error {
 		if err := a.Migrate(ctx); err != nil {
 			return err
 		}
+	}
+	if err := a.runHooks(ctx, a.onServe); err != nil {
+		return err
 	}
 	srv := &http.Server{
 		Addr:              a.Config.Listen,

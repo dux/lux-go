@@ -6,10 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -315,17 +313,12 @@ func debugExport[T any, PT interface {
 	return map[string]any{"small": small, "full": full}, nil
 }
 
-func main() {
-	if err := run(); err != nil {
-		slog.Error("example", "err", err)
-		os.Exit(1)
-	}
-}
+func main() { lux.Main(boot) }
 
-func run() error {
+func boot() (*lux.App, error) {
 	app, err := lux.New(&cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	lux.Register[User](app, "user", lux.Only("show", "update"))
 	// list/delete is custom below: it deletes the todos too
@@ -336,12 +329,15 @@ func run() error {
 	registerActions(app)
 	registerRoutes(app)
 
-	if cfg.Dev() {
-		if err := seed(app); err != nil {
-			return err
+	app.OnSeed(seed)
+	// development seeds on every start, so `go run .` opens a working app
+	app.OnServe(func(ctx context.Context, app *lux.App) error {
+		if !cfg.Dev() {
+			return nil
 		}
-	}
-	return app.Run()
+		return app.Seed(ctx)
+	})
+	return app, nil
 }
 
 func registerActions(app *lux.App) {
@@ -545,11 +541,7 @@ func registerRoutes(app *lux.App) {
 
 // seed creates the dev user with two lists, one shared with a second user, so
 // `?uref=dev@example.com` opens a working app. It does nothing once the dev user has a list.
-func seed(app *lux.App) error {
-	ctx := context.Background()
-	if err := app.Migrate(ctx); err != nil {
-		return err
-	}
+func seed(ctx context.Context, app *lux.App) error {
 	sys := lux.AsSystem(app.NewCtx(ctx))
 	dev, err := signIn(sys, lux.Profile{Email: "dev@example.com", Name: "Dev User", Provider: "dev"})
 	if err != nil {
