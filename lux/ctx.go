@@ -29,6 +29,7 @@ type Ctx struct {
 	sess       *Session       // shared by copies; set per request, in memory for NewCtx
 	locale     string         // from the URL prefix or the session; "" = Config.Locale.Default
 	apiResults map[string]any // the api template func's results by action and params
+	group      *Group         // the group claiming the request host (App.hostGroup)
 }
 
 // setUser makes u the request's user, also as Var["current_user"].
@@ -52,16 +53,26 @@ func (c *Ctx) Param(name string) string { return c.R.PathValue(name) }
 // Subdomain is the request host in front of Config.Host's hostname: "acme" on
 // acme.lvh.me:3000, "" on the root host or a host outside it.
 func (c *Ctx) Subdomain() string {
+	sub, _ := c.hostSub()
+	return sub
+}
+
+// hostSub splits the request host against Config.Host's hostname: sub is the part in front of
+// it ("" on that host itself or outside it), own whether the host is that host or under it.
+func (c *Ctx) hostSub() (sub string, own bool) {
 	host := c.R.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	sub, _ := strings.CutSuffix(host, "."+c.App.baseHost())
-	if sub == host {
-		return ""
+	base := c.App.baseHost()
+	if host == base {
+		return "", true
 	}
-	return sub
+	if sub, own = strings.CutSuffix(host, "."+base); !own {
+		return "", false
+	}
+	return sub, true
 }
 
 // UserRef is the current user's ref, "" for guests.

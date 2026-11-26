@@ -291,7 +291,25 @@ Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, form
 
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
-`c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host); branch on it instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
+`c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host or a host outside it); route by host with groups instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
+
+An app serving several sites from one process gives each a route group, a `ServeMux` of its own for the hosts it claims:
+
+```go
+promo := app.Group("promo").Subdomain("", "www") // "" = the host itself, never an outside host
+promo.Get("/{$}", home)
+dash := app.Group("dash").Subdomain("app").Before(requireLogin)
+dash.Get("/projects/{ref}", project)
+tenant := app.Group("tenant").Subdomain("*").Default().Before(loadTenant)
+tenant.Handle("/", tenantPage)
+```
+
+`Subdomain("*")` claims any other subdomain at any depth, `Default()` every host no group claims (custom domains, unclaimed subdomains); an exact name beats `*`, which beats `Default`, and a host claimed twice panics at registration.
+lux matches the group once per request, before the `app.Before` hooks, so they can read its name from `c.Group()` (`""` when no group claims the host); a context lux did not serve, such as a test's with `R` set, matches its host on the call.
+A request then goes to the app routes when one matches (`app.Handle`, lux's `/api/` and auth paths), else to its group: the group's `Before` hooks run first (a hook that answers ends routing), then its route, or its 404 or 405, so a path registered on one site never answers on another.
+App routes never run group hooks, so a tenant lookup in `Before` stays off `/api/` and the other app-wide paths.
+Groups and `static` exclude each other: its `/` catch-all would hide every group.
+
 `GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
 The server allows 10s for the request headers, 30s for the whole request with its body, 60s from the headers to the end of the answer and keeps idle connections 120s; a handler that needs longer, such as a slow upload, extends its own deadlines with `rc := http.NewResponseController(c.W)`, `rc.SetReadDeadline(...)` and `rc.SetWriteDeadline(...)`.
 `c.JSON(status, v)` writes `lux.MarshalJSON(v)`, the API envelope's encoding: `json.Marshal` without HTML escaping (`<`, `>` and `&` stay as they are).

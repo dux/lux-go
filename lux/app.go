@@ -35,19 +35,23 @@ type App struct {
 	// Exchange trades an AuthCog callback for the profile; tests replace it.
 	Exchange func(ctx context.Context, realm, dest, callback string) (Profile, error)
 
-	mux     *http.ServeMux
-	pool    *pgxpool.Pool // LISTEN and DDL; queries go through db
-	db      *bun.DB
-	cache   *cache.Cache
-	kv      *KV
-	models  []*schema
-	byName  map[string]*schema
-	byType  map[reflect.Type]*schema
-	actions map[string]*action
-	users   *userSource
-	before  []HandlerFunc
-	views   map[string]*view // production only, filled by loadFiles
-	funcs   template.FuncMap
+	mux      *http.ServeMux
+	pool     *pgxpool.Pool // LISTEN and DDL; queries go through db
+	db       *bun.DB
+	cache    *cache.Cache
+	kv       *KV
+	models   []*schema
+	byName   map[string]*schema
+	byType   map[reflect.Type]*schema
+	actions  map[string]*action
+	users    *userSource
+	before   []HandlerFunc
+	groups   map[string]*Group // Group
+	bySub    map[string]*Group // Subdomain claims by name
+	anySub   *Group            // Subdomain("*")
+	fallback *Group            // Default
+	views    map[string]*view  // production only, filled by loadFiles
+	funcs    template.FuncMap
 
 	translations     *locale.Catalog // built by locales on first use
 	translationsOnce sync.Once
@@ -194,6 +198,9 @@ func (a *App) Handler() http.Handler {
 		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}
 	if a.Config.Static != "" {
+		if a.groups != nil {
+			panic("lux: static and route groups: the static catch-all would hide every group")
+		}
 		// "GET /" would conflict with the method-less "/api/"; app routes stay more specific.
 		files := http.FileServer(http.Dir(a.Config.Static))
 		a.mux.Handle("/", a.wrap(func(c *Ctx) error {
@@ -251,6 +258,7 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	if !a.resolveUser(c) {
 		return
 	}
+	c.group = a.hostGroup(c)
 	for _, h := range a.before {
 		if err := h(c); err != nil {
 			a.fail(c, err)
@@ -260,14 +268,7 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, pattern := a.mux.Handler(r); pattern == "" {
-		// no route matches: the mux answers a bare 404 or 405, which lux renders instead
-		if err := serveMiss(c, a.mux); err != nil {
-			a.fail(c, err)
-		}
-		return
-	}
-	a.mux.ServeHTTP(sw, r)
+	a.route(c, sw)
 }
 
 // wrap adapts a HandlerFunc: a returned error goes to App.fail.

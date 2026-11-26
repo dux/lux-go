@@ -201,6 +201,82 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+// Groups split requests by host: an exact subdomain beats "*", which beats Default, and the root
+// host is never an outside host. A group's Before hooks run for its paths (ahead of its 404) but
+// never for app routes, and a hook that answers ends routing.
+func TestGroups(t *testing.T) {
+	var seen []string
+	app := newApp(t, nil, func(a *App) {
+		a.Before(func(c *Ctx) error { seen = append(seen, "app:"+c.Group()); return nil })
+		a.Get("/shared", func(c *Ctx) error { return c.Text(200, "app") })
+		hook := func(c *Ctx) error {
+			seen = append(seen, "hook:"+c.Group())
+			if c.R.URL.Path == "/moved" {
+				return c.Redirect("/")
+			}
+			return nil
+		}
+		named := func(c *Ctx) error { return c.Text(200, c.Group()+" "+c.Param("ref")) }
+		promo := a.Group("promo").Subdomain("", "www").Before(hook)
+		promo.Get("/{$}", named)
+		promo.Get("/shared", named)
+		a.Group("dash").Subdomain("app").Before(hook).Get("/p/{ref}", named)
+		a.Group("tenant").Subdomain("*").Default().Before(hook).Handle("/", named)
+	})
+	for _, tc := range []struct {
+		method, url string
+		status      int
+		body        string
+		seen        []string
+	}{
+		{"GET", "http://lvh.me:3000/", 200, "promo ", []string{"app:promo", "hook:promo"}},
+		{"GET", "http://www.lvh.me:3000/", 200, "promo ", []string{"app:promo", "hook:promo"}},
+		{"GET", "http://app.lvh.me:3000/p/7", 200, "dash 7", []string{"app:dash", "hook:dash"}},
+		{"GET", "http://app.lvh.me:3000/", 404, "no page at /", []string{"app:dash", "hook:dash"}},
+		{"POST", "http://app.lvh.me:3000/p/7", 405, "POST is not allowed on /p/7; use GET, HEAD", []string{"app:dash", "hook:dash"}},
+		{"GET", "http://acme.lvh.me:3000/x", 200, "tenant ", []string{"app:tenant", "hook:tenant"}},
+		{"GET", "http://a.b.lvh.me:3000/x", 200, "tenant ", []string{"app:tenant", "hook:tenant"}},
+		{"GET", "http://login.acme.example/x", 200, "tenant ", []string{"app:tenant", "hook:tenant"}},
+		{"GET", "http://lvh.me:3000/shared", 200, "app", []string{"app:promo"}},
+		{"GET", "http://lvh.me:3000/moved", http.StatusFound, "", []string{"app:promo", "hook:promo"}},
+	} {
+		seen = nil
+		status, body := do(app, httptest.NewRequest(tc.method, tc.url, nil))
+		if status != tc.status || !strings.HasPrefix(body, tc.body) || !reflect.DeepEqual(seen, tc.seen) {
+			t.Errorf("%s %s = %d %q, hooks %v", tc.method, tc.url, status, body, seen)
+		}
+	}
+}
+
+// A host no group claims reaches only the app routes, and two groups claiming one host panic.
+func TestGroupsUnclaimedHost(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Get("/shared", func(c *Ctx) error { return c.Text(200, "app "+c.Group()) })
+		a.Group("dash").Subdomain("app").Get("/p", func(c *Ctx) error { return c.Text(200, "dash") })
+		for _, claim := range []func(){
+			func() { a.Group("other").Subdomain("APP") },
+			func() { a.Group("one").Subdomain("*"); a.Group("two").Subdomain("*") },
+		} {
+			func() {
+				defer func() {
+					if p := recover(); p == nil {
+						t.Error("a second claim did not panic")
+					}
+				}()
+				claim()
+			}()
+		}
+	})
+	for url, want := range map[string]int{"http://lvh.me:3000/p": 404, "http://acme.example/p": 404, "http://app.lvh.me:3000/p": 200} {
+		if status, _ := do(app, httptest.NewRequest("GET", url, nil)); status != want {
+			t.Errorf("%s = %d, want %d", url, status, want)
+		}
+	}
+	if status, body := do(app, httptest.NewRequest("GET", "http://lvh.me:3000/shared", nil)); status != 200 || body != "app " {
+		t.Errorf("unclaimed host app route = %d %q", status, body)
+	}
+}
+
 // APIBefore sees every action, generated ones too, after the param checks, and its error refuses
 // the call before the action runs.
 func TestAPIBefore(t *testing.T) {
