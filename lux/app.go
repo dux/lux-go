@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -170,6 +171,13 @@ func (a *App) Handle(pattern string, h HandlerFunc) {
 func (a *App) Get(path string, h HandlerFunc) { a.Handle("GET "+path, h) }
 
 func (a *App) Post(path string, h HandlerFunc) { a.Handle("POST "+path, h) }
+
+// Match registers h on path for each of methods, space separated: Match("GET POST", "/", h).
+func (a *App) Match(methods, path string, h HandlerFunc) {
+	for _, m := range strings.Fields(methods) {
+		a.Handle(m+" "+path, h)
+	}
+}
 
 func (a *App) mustNotStart() {
 	a.mu.Lock()

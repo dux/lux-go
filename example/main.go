@@ -531,7 +531,7 @@ func registerRoutes(app *lux.App) {
 		return c.Redirect("/")
 	})
 
-	app.Handle("GET /debug/cache", func(c *lux.Ctx) error {
+	app.Get("/debug/cache", func(c *lux.Ctx) error {
 		if !cfg.Dev() {
 			return lux.NotFound("not found")
 		}

@@ -82,6 +82,13 @@ func (g *Group) Get(path string, h HandlerFunc) { g.Handle("GET "+path, h) }
 
 func (g *Group) Post(path string, h HandlerFunc) { g.Handle("POST "+path, h) }
 
+// Match registers h on path for each of methods, space separated: Match("GET POST", "/", h).
+func (g *Group) Match(methods, path string, h HandlerFunc) {
+	for _, m := range strings.Fields(methods) {
+		g.Handle(m+" "+path, h)
+	}
+}
+
 // Group is the name of the group the request host belongs to, "" when no group claims it (or the
 // context has no request). lux sets it before the app.Before hooks run; a context it did not
 // serve (a test's, with R set) matches its host on the call.

@@ -352,7 +352,7 @@ Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, form
 
 ## Routes
 
-`app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`.
+`app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`; `app.Match("GET POST", "/", h)` registers one handler for several methods, and every other method answers 405 with an `Allow` header.
 Returning a `*lux.Error` (`lux.NotFound`, `lux.Forbidden`, ...) answers with its status and message.
 `c.Subdomain()` is the request host in front of the `host` hostname (`acme` on `acme.lvh.me:3000`, `""` on the root host or a host outside it); route by host with groups instead of ServeMux host patterns, since a host pattern beats lux's own `/authcog` and `/api/` routes on that host.
 
@@ -367,6 +367,7 @@ tenant := app.Group("tenant").Subdomain("*").Default().Before(loadTenant)
 tenant.Handle("/", tenantPage)
 ```
 
+A group registers its routes like the app does: `Get`, `Post`, `Match` and `Handle`.
 `Subdomain("*")` claims any other subdomain at any depth, `Default()` every host no group claims (custom domains, unclaimed subdomains); an exact name beats `*`, which beats `Default`, and a host claimed twice panics at registration.
 lux matches the group once per request, before the `app.Before` hooks, so they can read its name from `c.Group()` (`""` when no group claims the host); a context lux did not serve, such as a test's with `R` set, matches its host on the call.
 A request then goes to the app routes when one matches (`app.Handle`, lux's `/api/` and auth paths), else to its group: the group's `Before` hooks run first (a hook that answers ends routing), then its route, or its 404 or 405, so a path registered on one site never answers on another.

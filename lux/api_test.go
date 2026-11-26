@@ -220,6 +220,7 @@ func TestGroups(t *testing.T) {
 		promo := a.Group("promo").Subdomain("", "www").Before(hook)
 		promo.Get("/{$}", named)
 		promo.Get("/shared", named)
+		promo.Match("GET POST", "/form", named)
 		a.Group("dash").Subdomain("app").Before(hook).Get("/p/{ref}", named)
 		a.Group("tenant").Subdomain("*").Default().Before(hook).Handle("/", named)
 	})
@@ -239,6 +240,8 @@ func TestGroups(t *testing.T) {
 		{"GET", "http://login.acme.example/x", 200, "tenant ", []string{"app:tenant", "hook:tenant"}},
 		{"GET", "http://lvh.me:3000/shared", 200, "app", []string{"app:promo"}},
 		{"GET", "http://lvh.me:3000/moved", http.StatusFound, "", []string{"app:promo", "hook:promo"}},
+		{"POST", "http://lvh.me:3000/form", 200, "promo ", []string{"app:promo", "hook:promo"}},
+		{"PUT", "http://lvh.me:3000/form", 405, "PUT is not allowed on /form; use GET, HEAD, POST", []string{"app:promo", "hook:promo"}},
 	} {
 		seen = nil
 		status, body := do(app, httptest.NewRequest(tc.method, tc.url, nil))
