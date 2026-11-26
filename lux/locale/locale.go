@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,10 +115,11 @@ func parse(paths []string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	parser := parseYAML
 	if filepath.Ext(paths[0]) == ".txt" {
-		return parseText(string(data)), nil
+		parser = func(data []byte) (map[string]string, error) { return parseText(string(data)) }
 	}
-	keys, err := parseYAML(data)
+	keys, err := parser(data)
 	if err != nil {
 		return nil, fmt.Errorf("locale: %s: %w", paths[0], err)
 	}
@@ -179,19 +181,35 @@ func (l *Catalog) T(lang, key string, args ...any) string {
 	return val
 }
 
-// parseText reads the lux-fw format: one "key: value" per line, the key trimmed and one space
-// after the colon dropped; blank lines and lines without a colon are skipped.
-func parseText(text string) map[string]string {
+// Keys is the sorted keys of topic in lang from its own file, without the default language's,
+// nil when it has none: for a check that every language ships the same keys.
+func (l *Catalog) Keys(topic, lang string) []string {
+	return slices.Sorted(maps.Keys(l.keys(topic, lang)))
+}
+
+// parseText reads the lux-fw format: one "key value" per line, split at the first space or tab
+// (that one separator dropped, the rest of the value kept as is); a line with only a key has the
+// value "". Blank lines and lines starting with # are skipped. A key ending in ":" is the old
+// "key: value" form and an error, so a file left unmigrated does not silently lose its keys.
+func parseText(text string) (map[string]string, error) {
 	out := map[string]string{}
+	n := 0
 	for line := range strings.Lines(text) {
-		line = strings.TrimRight(line, "\r\n")
-		key, value, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(line) == "" {
+		n++
+		line = strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		out[strings.TrimSpace(key)] = strings.TrimPrefix(value, " ")
+		key, value := line, ""
+		if i := strings.IndexAny(line, " \t"); i >= 0 {
+			key, value = line[:i], line[i+1:]
+		}
+		if strings.HasSuffix(key, ":") {
+			return nil, fmt.Errorf("line %d: key %q ends with \":\", write \"key value\"", n, key)
+		}
+		out[key] = value
 	}
-	return out
+	return out, nil
 }
 
 // parseYAML reads a map of keys, nested maps flattened to dotted keys. Values are the text as

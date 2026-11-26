@@ -13,7 +13,7 @@ import (
 func localeApp(t *testing.T) *App {
 	t.Helper()
 	dir := writeViews(t, map[string]string{
-		"auth/en.txt":  "title: Sign in\nhello: Hi %{name}\nonly_en: English\n",
+		"auth/en.txt":  "title Sign in\nhello Hi %{name}\nonly_en English\n",
 		"auth/hr.yaml": "title: Prijava\nhello: Bok %{name}\n",
 	})
 	views := writeViews(t, map[string]string{

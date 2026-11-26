@@ -3,6 +3,7 @@ package locale
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,11 +36,11 @@ func writeFile(t *testing.T, dir, name, body string, at time.Time) {
 // Both modes answer the same, from .txt and .yaml alike, falling back across formats.
 func TestT(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"auth/en.txt":  "title: Sign in\nhello: Hi %{name}\nonly_en:  two spaces\n\nno colon here\nurl: https://x.test\r\n",
+		"auth/en.txt":  "title Sign in\nhello Hi %{name}\nonly_en  two spaces\n\n# a comment\n  indented\tTabbed value\nurl https://x.test\r\nempty\n",
 		"auth/hr.yaml": "title: Prijava\nhello: Bok %{name}\n",
 		"main/en.yaml": "# a comment\nprofile:\n  title: Profile\ngreet: \"%{name} is here\"\nterms: |\n  Line one\n  line two\nversion: 1.0\nanswer: yes\nempty:\nnone: null\n",
-		"main/hr.txt":  "profile.title: Profil\n",
-		"notes.txt":    "title: not a topic\n",
+		"main/hr.txt":  "profile.title Profil\n",
+		"notes.txt":    "title not a topic\n",
 	})
 	for _, reload := range []bool{false, true} {
 		cat := New(dir, "en", reload)
@@ -53,6 +54,8 @@ func TestT(t *testing.T) {
 			{"interpolation", "hr", "auth.hello", []any{"name", "Ana"}, "Bok Ana"},
 			{"yaml falls back to txt", "hr", "auth.only_en", nil, " two spaces"},
 			{"colon in the value", "en", "auth.url", nil, "https://x.test"},
+			{"tab separator", "en", "auth.indented", nil, "Tabbed value"},
+			{"key without a value", "en", "auth.empty", []any{"fallback", "x"}, ""},
 			{"nested yaml", "en", "main.profile.title", nil, "Profile"},
 			{"dotted txt key", "hr", "main.profile.title", nil, "Profil"},
 			{"txt falls back to yaml", "hr", "main.greet", []any{"name", "Ana"}, "Ana is here"},
@@ -74,6 +77,12 @@ func TestT(t *testing.T) {
 				t.Errorf("reload=%v %s: T(%q, %q, %v) = %q, want %q", reload, tc.name, tc.lang, tc.key, tc.args, got, tc.want)
 			}
 		}
+		if got, want := cat.Keys("auth", "en"), []string{"empty", "hello", "indented", "only_en", "title", "url"}; !slices.Equal(got, want) {
+			t.Errorf("reload=%v Keys(auth, en) = %q, want %q", reload, got, want)
+		}
+		if got := cat.Keys("auth", "de"); got != nil {
+			t.Errorf("reload=%v Keys without a file = %q", reload, got)
+		}
 	}
 }
 
@@ -86,7 +95,8 @@ func TestLoadRefusesABrokenFile(t *testing.T) {
 		"main/en.yaml: line 4: a key must be plain":     {"main/en.yaml": "base: &b\n  x: 1\nother:\n  <<: *b\n"},
 		"main/en.yaml: line 3: a.b is defined twice":    {"main/en.yaml": "a:\n  b: x\na.b: y\n"},
 		"main/en.yaml: line 1: the file must be a map":  {"main/en.yaml": "- a\n"},
-		"main/en.yaml both exist, keep one":             {"main/en.txt": "a: x\n", "main/en.yaml": "a: y\n"},
+		"main/en.yaml both exist, keep one":             {"main/en.txt": "a x\n", "main/en.yaml": "a: y\n"},
+		`main/en.txt: line 3: key "b:" ends with ":"`:   {"main/en.txt": "a x\n\nb: y\n"},
 	} {
 		cat := New(writeFiles(t, files), "en", false)
 		if err := cat.Load(); err == nil || !strings.Contains(err.Error(), want) {
@@ -104,7 +114,7 @@ func TestLoadRefusesABrokenFile(t *testing.T) {
 // With reload a changed file is read again and a broken one has no keys until it is fixed; without
 // reload the files read once stay, and a file added later is not read.
 func TestReload(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"auth/en.txt": "title: Sign in\n"})
+	dir := writeFiles(t, map[string]string{"auth/en.txt": "title Sign in\n"})
 	cat := New(dir, "en", true)
 	step := func(name, want string) {
 		t.Helper()
@@ -113,7 +123,7 @@ func TestReload(t *testing.T) {
 		}
 	}
 	step("first read", "Sign in")
-	writeFile(t, dir, "auth/en.txt", "title: Log in\n", time.Now().Add(time.Hour))
+	writeFile(t, dir, "auth/en.txt", "title Log in\n", time.Now().Add(time.Hour))
 	step("after an edit", "Log in")
 	writeFile(t, dir, "auth/en.yaml", "title: Enter\n", time.Now().Add(time.Hour))
 	step("both formats", "[auth.title]")
@@ -131,7 +141,7 @@ func TestReload(t *testing.T) {
 		t.Fatalf("boot read = %q", got)
 	}
 	writeFile(t, dir, "auth/en.yaml", "title: Changed\n", time.Now().Add(4*time.Hour))
-	writeFile(t, dir, "auth/hr.txt", "title: Prijava\n", time.Now().Add(4*time.Hour))
+	writeFile(t, dir, "auth/hr.txt", "title Prijava\n", time.Now().Add(4*time.Hour))
 	if got := boot.T("en", "auth.title"); got != "Fixed" {
 		t.Errorf("reread without reload: %q", got)
 	}
