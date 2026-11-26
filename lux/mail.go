@@ -170,7 +170,11 @@ func (a *App) writeMail(m *builtMail) error {
 	}
 	head := fmt.Sprintf("<!--\nFrom: %s\nTo: %s\nSubject: %s\n-->\n", a.Config.Mail.From, m.msg.To, m.msg.Subject)
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(head+html), 0o644); err != nil {
+	// write then rename, so a reader watching the dir never sees half a mail
+	if err := os.WriteFile(path+".tmp", []byte(head+html), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
 		return err
 	}
 	slog.Info("lux: mail written", "to", m.msg.To, "path", path)

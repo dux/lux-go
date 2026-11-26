@@ -188,12 +188,12 @@ func (a *App) resolveUser(c *Ctx) bool {
 	if ip, _ := c.edge(); a.Config.Dev() && ip.IsLoopback() {
 		if isBearer {
 			u, err := a.lookupUser(c.Context(), who)
-			if err == nil && u == nil {
-				err = Unauthorized(fmt.Sprintf("unknown user %q", who))
-			}
 			if err != nil {
 				a.fail(c, err)
 				return false
+			}
+			if u == nil {
+				return true // not a user: a token for the app to check (an API key), as in production
 			}
 			c.SetUser(u)
 			c.devUser = true

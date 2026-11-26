@@ -261,6 +261,7 @@ var sqlTypes = map[reflect.Type][2]string{ // Go type -> SQL type, NOT NULL defa
 	reflect.TypeFor[bool]():           {"boolean", "false"},
 	reflect.TypeFor[time.Time]():      {"timestamptz", "now()"},
 	reflect.TypeFor[[]string]():       {"text[]", "'{}'"},
+	reflect.TypeFor[[]float64]():      {"double precision[]", "'{}'"},
 	reflect.TypeFor[map[string]any](): {"jsonb", "'{}'"},
 }
 
@@ -277,8 +278,8 @@ func newField(model string, bf *bunschema.Field) field {
 	if !ok {
 		panic(fmt.Sprintf("lux: %s.%s: unsupported type %s", model, sf.Name, sf.Type))
 	}
-	if base == reflect.TypeFor[[]string]() && !bf.Tag.HasOption("array") {
-		panic(fmt.Sprintf("lux: %s.%s: a []string column needs bun:\"%s,array\"", model, sf.Name, bf.Name))
+	if (base == reflect.TypeFor[[]string]() || base == reflect.TypeFor[[]float64]()) && !bf.Tag.HasOption("array") {
+		panic(fmt.Sprintf("lux: %s.%s: a %s column needs bun:\"%s,array\"", model, sf.Name, base, bf.Name))
 	}
 	f.sqlType = sql[0]
 	if f.notNull {

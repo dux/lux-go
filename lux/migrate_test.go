@@ -24,10 +24,11 @@ func (*itemV1) Can(*Ctx, Action) error         { return nil }
 type itemV2 struct {
 	bun.BaseModel `bun:"table:items"`
 	Record
-	Title string   `bun:"title" lux:"unique"`
-	Count int      `bun:"count"`
-	Tags  []string `bun:"tags,array" lux:"index"`
-	Note  *string  `bun:"note"`
+	Title string    `bun:"title" lux:"unique"`
+	Count int       `bun:"count"`
+	Tags  []string  `bun:"tags,array" lux:"index"`
+	Note  *string   `bun:"note"`
+	Point []float64 `bun:"point,array"`
 }
 
 func (*itemV2) Export(*Ctx, bool) (any, error) { return nil, nil }
@@ -106,12 +107,13 @@ func TestMigrate(t *testing.T) {
 		"count": "bigint NO 0",
 		"tags":  "ARRAY NO '{}'::text[]",
 		"note":  "text YES -",
+		"point": "ARRAY NO '{}'::double precision[]",
 	} {
 		if cols[col] != want {
 			t.Errorf("column %s = %q, want %q", col, cols[col], want)
 		}
 	}
-	if len(cols) != 9 {
+	if len(cols) != 10 {
 		t.Errorf("columns = %v", cols)
 	}
 	if def := indexes(t, pool)["items_tags_idx"]; !strings.Contains(def, "USING gin") {
@@ -128,6 +130,14 @@ func TestMigrate(t *testing.T) {
 	}
 	if err := system(v2).Create(&itemV2{Title: "kept"}); err == nil || err.Error() != "title is already taken" {
 		t.Errorf("duplicate title err = %v", err)
+	}
+	put := &itemV2{Title: "placed", Point: []float64{45.81234, 15.97781}}
+	if err := system(v2).Create(put); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadOne[itemV2](system(v2), put.Ref)
+	if err != nil || len(got.Point) != 2 || got.Point[0] != 45.81234 || got.Point[1] != 15.97781 {
+		t.Errorf("point round trip = %+v, %v", got, err)
 	}
 }
 

@@ -22,7 +22,7 @@ type Spec struct {
 // Param is one body key of an action.
 type Param struct {
 	Name     string
-	Type     string // string|integer|number|boolean|string[]|object
+	Type     string // string|integer|number|boolean|string[]|number[]|object|json
 	Desc     string
 	Required bool
 	Nullable bool // null is a value that clears the field, not "absent"
@@ -125,8 +125,12 @@ func paramType(t reflect.Type) (string, bool) {
 		return "number", true
 	case reflect.TypeFor[[]string]():
 		return "string[]", true
+	case reflect.TypeFor[[]float64]():
+		return "number[]", true
 	case reflect.TypeFor[map[string]any]():
 		return "object", true
+	case reflect.TypeFor[json.RawMessage]():
+		return "json", true
 	}
 	return "", false
 }
@@ -331,6 +335,9 @@ func typeOK(kind string, value json.RawMessage) bool {
 	case "string[]":
 		var v []string
 		err = json.Unmarshal(value, &v)
+	case "number[]":
+		var v []float64
+		err = json.Unmarshal(value, &v)
 	case "object":
 		var v map[string]any
 		err = json.Unmarshal(value, &v)
@@ -352,6 +359,8 @@ func typeNoun(kind string) string {
 		return "true or false"
 	case "string[]":
 		return "an array of strings"
+	case "number[]":
+		return "an array of numbers"
 	case "object":
 		return "an object"
 	}

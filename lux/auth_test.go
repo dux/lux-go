@@ -177,7 +177,7 @@ func TestDevImpersonation(t *testing.T) {
 		{"email from loopback", "127.0.0.1:1234", "Bearer ann@example.com", 200, ann.Ref},
 		{"ref from ipv6 loopback", "[::1]:1234", "Bearer " + ann.Ref, 200, ann.Ref},
 		{"remote is ignored", "10.0.0.1:1234", "Bearer ann@example.com", 200, nil},
-		{"unknown user", "127.0.0.1:1234", "Bearer nobody@example.com", 401, nil},
+		{"unknown user is a plain token", "127.0.0.1:1234", "Bearer nobody@example.com", 200, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, body := me(tc.remote, tc.auth)

@@ -135,7 +135,8 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 
 ## Models
 
-Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns (`[]string` columns need `,array`).
+Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns.
+Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `[]string` (`text[]`), `[]float64` (`double precision[]`) and `map[string]any` (`jsonb`), or a pointer to one; the two slices need `,array`.
 A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Export` and `Can`.
 `lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
 `immutable` is set on create only: `c.Update` and the generated update fail with a field error `can't be changed` when its value differs from the stored row.
@@ -277,7 +278,7 @@ A model with a `Scope(c, q *bun.SelectQuery) *bun.SelectQuery` method also gets 
 The generated `create` and `update` take every column but the Record and `readonly` ones, and save through `c.Create` and `c.Update`, so `immutable` and `CanSet` apply: a column the caller may not set fails with a 403 field error.
 The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
 In `update`, `null` on a pointer field clears it (`"due_at": null`); everywhere else `null` counts as absent.
-Custom actions take a params struct:
+Custom actions take a params struct; its field types are the model's (`[]float64` is `number[]`), and a `json.RawMessage` field takes any JSON value (a list of objects) for the action to decode:
 
 ```go
 lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lux.Ctx, p struct{}) (any, error) {
@@ -331,6 +332,7 @@ A request with an `Authorization: Bearer` header is never logged in from the ses
 The session user is loaded through the cache, so a logged-in request normally runs no user query; updating or deleting the user drops that entry in every process.
 `auth/me`, `auth/logout` and `auth/logout_all` are built in; an app action of the same name, registered with `lux.API`, replaces the built-in one (e.g. a `logout_all` with the app's own rule).
 Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user; `c.Impersonated()` is true for such a Bearer request, so the app does not check its token again.
+A Bearer value that names no user is left to the app, as in production (an API key it checks itself).
 
 ## Sessions and CSRF
 
