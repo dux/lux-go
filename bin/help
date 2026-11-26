@@ -1,0 +1,11 @@
+#!/bin/sh
+# lists the bin scripts and the app commands
+cd "$(dirname "$0")/.."
+echo "scripts:"
+for f in bin/*; do
+	[ -f "$f" ] && [ -x "$f" ] || continue
+	printf '  %-18s %s\n' "$f" "$(sed -n '2s/^# *//p' "$f")"
+done
+[ -x bin/app ] || exit 0
+echo
+exec bin/app help

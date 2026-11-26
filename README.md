@@ -50,7 +50,7 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 | `serve` | the default: `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
 | `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
-| `help` | lists the commands with their summaries |
+| `help` | lists the commands, each as `bin/app <command>` |
 
 An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
 A name may be defined once, so an app cannot replace a built-in.
@@ -63,14 +63,36 @@ app.OnServe(startSyncLoop)      // after migrating, before listening; ctx ends a
 ```
 
 Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server.
-The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`:
+The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`.
+In a checkout it defaults to development and drops an exported `DB_URL` (another app's would override `config/config.yaml`):
 
 ```sh
 #!/bin/sh
-# runs the app: go run in a checkout, the compiled binary in a release (no go.mod there)
+# runs the app: go run in a checkout (development by default), the compiled binary in a release
 cd "$(dirname "$0")/.."
-[ -f go.mod ] && exec go run . "$@"
+if [ -f go.mod ]; then
+	unset DB_URL # one exported for another app would override config/config.yaml
+	export LUX_ENV="${LUX_ENV:-development}"
+	exec go run . "$@"
+fi
 exec ./bin/compiled/app "$@"
+```
+
+An app has no Makefile: its other tasks are scripts in `./bin` too (`bin/test`, `bin/build`, ...), each with a one-line `# description` as its second line.
+`bin/help`, the same file in every app, lists them and then the `bin/app` commands:
+
+```sh
+#!/bin/sh
+# lists the bin scripts and the app commands
+cd "$(dirname "$0")/.."
+echo "scripts:"
+for f in bin/*; do
+	[ -f "$f" ] && [ -x "$f" ] || continue
+	printf '  %-18s %s\n' "$f" "$(sed -n '2s/^# *//p' "$f")"
+done
+[ -x bin/app ] || exit 0
+echo
+exec bin/app help
 ```
 
 ## Config
@@ -559,10 +581,10 @@ app.Get(luxtest.CSRFPath, func(c *lux.Ctx) error { return c.Text(200, c.CSRF()) 
 ## Example
 
 ```sh
-make example
+bin/example
 ```
 
-It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`cd example && go run .`; set `PORT` to move it off 3000).
+It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`go run .` in `./example`; set `PORT` to move it off 3000).
 In development the app migrates and seeds on start (`OnServe`): the dev user with a "Getting started" list and a "Groceries" list shared with Ana Friend (`ana@example.com`), once.
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
@@ -604,9 +626,9 @@ Where each feature is used:
 ## Development
 
 ```sh
-make testdb  # createdb lux_go_test
-make test
-make vet
+bin/help     # the scripts
+bin/test     # createdb lux_go_test if missing, go vet, go test (args go to go test)
+bin/example  # the example app
 ```
 
 Tests run against local Postgres (`LUX_TEST_DB`, default `postgres:///lux_go_test?host=/tmp`), each in its own schema.

@@ -28,7 +28,7 @@ func Pool(t *testing.T, url string) *pgxpool.Config {
 	ctx := context.Background()
 	conn, err := pgx.ConnectConfig(ctx, cfg.ConnConfig.Copy())
 	if err != nil {
-		t.Fatalf("luxtest: connect %q: %v (run: make testdb)", url, err)
+		t.Fatalf("luxtest: connect %q: %v (bin/test creates the database)", url, err)
 	}
 	defer conn.Close(ctx)
 	ident := pgx.Identifier{schema}.Sanitize()

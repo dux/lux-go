@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// testPool is a pool config on a fresh schema of LUX_TEST_DB (make testdb creates the default).
+// testPool is a pool config on a fresh schema of LUX_TEST_DB (bin/test creates the default).
 func testPool(t *testing.T) *pgxpool.Config {
 	t.Helper()
 	return luxtest.Pool(t, cmp.Or(os.Getenv("LUX_TEST_DB"), "postgres:///lux_go_test?host=/tmp"))

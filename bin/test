@@ -1,0 +1,9 @@
+#!/bin/sh
+# creates lux_go_test if missing, then go vet and go test (args go to go test, default ./...)
+set -e
+cd "$(dirname "$0")/.."
+unset DB_URL # one exported for another app would override config/config.yaml
+createdb lux_go_test 2>/dev/null || true
+go vet ./...
+[ $# -eq 0 ] && set -- ./...
+exec go test "$@"

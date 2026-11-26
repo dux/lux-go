@@ -92,7 +92,7 @@ func runCommand(name string, args []string, boot func() (*App, error), cmds []Co
 	}
 	i := slices.IndexFunc(all, func(c Command) bool { return c.Name == name })
 	if i < 0 {
-		return fmt.Errorf("unknown command %q, see help", name)
+		return fmt.Errorf("unknown command %q, see bin/app help", name)
 	}
 	if err := LoadDotEnv(); err != nil {
 		return err
@@ -113,12 +113,17 @@ func runCommand(name string, args []string, boot func() (*App, error), cmds []Co
 	return all[i].Run(ctx, app, args)
 }
 
+// printCommands lists each command as it is run, through bin/app.
 func printCommands(out io.Writer, cmds []Command) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "commands:")
 	for _, c := range cmds {
-		fmt.Fprintf(w, "  %s\t%s\n", c.Name, c.Summary)
+		name := c.Name
+		if name == "serve" {
+			name = "[serve]"
+		}
+		fmt.Fprintf(w, "  bin/app %s\t%s\n", name, c.Summary)
 	}
-	fmt.Fprintf(w, "  help\tlists the commands\n")
+	fmt.Fprintf(w, "  bin/app help\tlists the commands\n")
 	return w.Flush()
 }

@@ -46,7 +46,7 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 	if err := runCommand("help", nil, boot, cmds, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"serve", "migrate", "seed", "sync", "pulls the readings once", "help"} {
+	for _, want := range []string{"bin/app [serve]", "bin/app migrate", "bin/app seed", "bin/app sync", "pulls the readings once", "bin/app help"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help lacks %q:\n%s", want, out.String())
 		}
