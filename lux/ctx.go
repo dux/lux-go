@@ -139,6 +139,10 @@ func AsSystem(c *Ctx) *Ctx {
 	return &cp
 }
 
+// System is true for a context made by AsSystem: one that skips policies, so code that narrows
+// a query by the viewer (a Scope) knows to keep every row.
+func (c *Ctx) System() bool { return c.system }
+
 // AsUser returns a copy of c acting as user, for jobs and seeds; it sets no cookie (see Login).
 func AsUser(c *Ctx, user Model) *Ctx {
 	cp := *c

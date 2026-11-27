@@ -401,3 +401,21 @@ func TestAuthActionOverride(t *testing.T) {
 		t.Errorf("phone after the app's logout_all = %v, want still signed in", me)
 	}
 }
+
+func TestSafeRedirect(t *testing.T) {
+	for target, want := range map[string]string{
+		"/lists/1?a=b":        "/lists/1?a=b",
+		"":                    "/",
+		"https://evil.com/":   "/",
+		"//evil.com":          "/",
+		"/\\evil.com":         "/",
+		"/\t/evil.com":        "/",
+		"/\n/evil.com":        "/",
+		"/authcog?callback=x": "/",
+		"evil.com":            "/",
+	} {
+		if got := SafeRedirect(target, "/authcog"); got != want {
+			t.Errorf("SafeRedirect(%q) = %q, want %q", target, got, want)
+		}
+	}
+}

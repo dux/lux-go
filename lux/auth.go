@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dux/lux-go/lux/link"
 	"github.com/uptrace/bun"
 )
 
@@ -442,10 +443,12 @@ func Destination(rawHost, scheme string, trusted func(string) bool) (string, err
 
 var defaultPorts = map[string]string{"http": "80", "https": "443"}
 
-// SafeRedirect keeps a post-sign-in target on the same site: a local path that is not the auth
-// endpoint itself, else "/".
+// SafeRedirect keeps a post-sign-in target on the same site: a local path (link.SafePath: no
+// "//", "\", scheme, host or control characters, which browsers drop to read "/\t/evil" as
+// "//evil") that is not the auth endpoint itself, else "/".
 func SafeRedirect(target, authPath string) string {
-	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.Contains(target, "\\") || strings.HasPrefix(target, authPath) {
+	target = link.SafePath(target)
+	if target == "" || strings.HasPrefix(target, authPath) {
 		return "/"
 	}
 	return target

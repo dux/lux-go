@@ -255,7 +255,7 @@ if n > 5 {
 `Find` checks Read, `Create` checks Create, the generated update checks Update before and after assigning params, `Delete` checks Delete.
 `CanSet(c, column)` is the per-column rule under `Can`, asked by `c.Create` and `c.Update` (see [Models](#models)).
 `Scope(c, q)` is Read for a list: the generated `<name>/list` applies it, and an app's own list queries should too, since queries with `c.DB()` and `lux.Page` check nothing: their conditions scope the list.
-`lux.AsSystem(c)` skips policies, for seeds, jobs and the sign-in callback; `app.NewCtx(ctx)` gives a context outside a request.
+`lux.AsSystem(c)` skips policies, for seeds, jobs and the sign-in callback, and `c.System()` tells such a context apart (code applying a Scope by hand keeps every row for it); `app.NewCtx(ctx)` gives a context outside a request.
 
 ## Exports
 
