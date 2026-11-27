@@ -10,7 +10,7 @@ A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example
 | `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
 | `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/locale/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
 | `lux/luxtest/` | the test harness of an app (see [Testing an app](#testing-an-app)) |
-| `example/` | the todo app |
+| `example/` | the todo app: Go code in `app/code`, `main.go` only calls `code.Main` |
 
 ## Quick start
 
