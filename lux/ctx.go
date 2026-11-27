@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"strings"
 )
 
@@ -113,10 +114,22 @@ func (c *Ctx) Text(status int, s string) error {
 	return err
 }
 
-// Redirect answers 302 Found.
+// Redirect answers 302 Found. To an XHR (fez pjax, Fez.req) a redirect to another origin answers
+// 409 Conflict with the Location instead: the XHR would follow a 302 itself and fail on the other
+// origin's CORS, while fez reads the Location of a non-200 and navigates the browser there.
 func (c *Ctx) Redirect(url string) error {
-	http.Redirect(c.W, c.R, url, http.StatusFound)
+	status := http.StatusFound
+	if c.R.Header.Get("X-Requested-With") == "XMLHttpRequest" && offOrigin(c.R, url) {
+		status = http.StatusConflict
+	}
+	http.Redirect(c.W, c.R, url, status)
 	return nil
+}
+
+// offOrigin is true when target is an absolute URL on another host than the request's.
+func offOrigin(r *http.Request, target string) bool {
+	u, err := neturl.Parse(target)
+	return err == nil && u.Host != "" && !strings.EqualFold(u.Host, r.Host)
 }
 
 // AsSystem returns a copy of c that skips policy checks: auth callbacks, seeds, jobs.

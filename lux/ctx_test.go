@@ -179,3 +179,30 @@ func TestSetUser(t *testing.T) {
 		t.Errorf("me = %s, Set-Cookie %q", rec.Body, rec.Header().Get("Set-Cookie"))
 	}
 }
+
+// An XHR (fez pjax) cannot follow a 302 to another origin, so it gets 409 with the Location and
+// navigates the browser itself; same-origin redirects stay 302 for everyone.
+func TestRedirectXHR(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Get("/out", func(c *Ctx) error { return c.Redirect("https://auth.example.com/d:x") })
+		a.Get("/in", func(c *Ctx) error { return c.Redirect("/elsewhere") })
+	})
+	for _, tc := range []struct {
+		path string
+		xhr  bool
+		want int
+	}{
+		{"/out", false, http.StatusFound},
+		{"/out", true, http.StatusConflict},
+		{"/in", true, http.StatusFound},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://lvh.me"+tc.path, nil)
+		if tc.xhr {
+			req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		}
+		res := authDo(app, req)
+		if res.StatusCode != tc.want || res.Header.Get("Location") == "" {
+			t.Errorf("%s xhr=%v: %d %q, want %d", tc.path, tc.xhr, res.StatusCode, res.Header.Get("Location"), tc.want)
+		}
+	}
+}

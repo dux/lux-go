@@ -442,6 +442,7 @@ The built-in `api` func reads data through an API action (see API).
 ```
 
 For [Fez](https://github.com/dux/fez) pjax, `c.RenderPage(layout, name)` answers the bare view to an XHR that is not a pjax navigation (dialogs, partial reloads) and to `?layout=false`, else the view in `layout`.
+`c.Redirect(url)` answers 302, except to an XHR (`X-Requested-With: XMLHttpRequest`) going to another origin: that gets 409 with the `Location`, since the XHR would follow a 302 into the other origin's CORS refusal, while fez pjax navigates the browser to the `Location` of a non-200 (a sign-in link clicked inside a pjax page).
 Every layout around the `.pjax#main` container calls the built-in `{{pjaxLayout $ "main"}}` in its head: the meta tag tells fez which layout is mounted and the `X-Pjax-Layout` header which one a response carries, so a navigation into another layout loads as a full page.
 
 `c.CSPNonce()` is the request's Content-Security-Policy nonce: random, made on first use and the same for the whole request (kept in `c.Var["csp_nonce"]`, so copies of `c` share it).
