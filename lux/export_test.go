@@ -32,7 +32,7 @@ func TestExportNestsUsers(t *testing.T) {
 	p := createProject(t, app, ann, "Alpha", bob)
 	c := system(app)
 
-	small := exportJSON(t)(p.Export(c, false))
+	small := exportJSON(t)(p.Short(c))
 	wantCreator := map[string]any{"ref": ann.Ref, "name": "Ann", "email": "ann@example.com", "avatar": ""}
 	if !reflect.DeepEqual(small["creator"], wantCreator) {
 		t.Errorf("creator = %v, want %v", small["creator"], wantCreator)
@@ -43,11 +43,11 @@ func TestExportNestsUsers(t *testing.T) {
 	if _, ok := small["description"]; ok || small["ref"] != p.Ref || len(small) != 4 {
 		t.Errorf("small export = %v", small)
 	}
-	full := exportJSON(t)(p.Export(c, true))
+	full := exportJSON(t)(p.Full(c))
 	if _, ok := full["description"]; !ok || len(full) != 5 {
 		t.Errorf("full export = %v", full)
 	}
-	v, err := p.Export(c, false)
+	v, err := p.Short(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestExportNestsUsers(t *testing.T) {
 	if err := as(app, ann).Update(ann); err != nil {
 		t.Fatal(err)
 	}
-	again := exportJSON(t)(p.Export(c, false))
+	again := exportJSON(t)(p.Short(c))
 	if got := again["creator"].(map[string]any)["name"]; got != "Ann Renamed" {
 		t.Errorf("creator name after update = %v", got)
 	}
@@ -68,7 +68,7 @@ func TestExportNestsUsers(t *testing.T) {
 	if err := system(app).Delete(ann); err != nil {
 		t.Fatal(err)
 	}
-	if gone := exportJSON(t)(p.Export(c, false)); gone["creator"] != nil {
+	if gone := exportJSON(t)(p.Short(c)); gone["creator"] != nil {
 		t.Errorf("deleted creator = %v, want null", gone["creator"])
 	}
 }
@@ -96,7 +96,7 @@ func TestExportListBatchesNestedLoads(t *testing.T) {
 
 	exportList := func() []map[string]any {
 		t.Helper()
-		items, err := ExportList(c, projects, false)
+		items, err := ShortList(c, projects)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestExportListBatchesNestedLoads(t *testing.T) {
 	if n := counter.n.Load(); n != 0 {
 		t.Errorf("warm cache user queries = %d, want 0", n)
 	}
-	empty, err := ExportList[Project](c, nil, false)
+	empty, err := ShortList[Project](c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestListenInvalidatesOtherProcess(t *testing.T) {
 	ann := createUser(t, writer, "ann@example.com", "Ann")
 	p := createProject(t, writer, ann, "Alpha", ann)
 	c := system(reader)
-	if got := exportJSON(t)(p.Export(c, false))["owner"].(map[string]any)["name"]; got != "Ann" {
+	if got := exportJSON(t)(p.Short(c))["owner"].(map[string]any)["name"]; got != "Ann" {
 		t.Fatalf("owner = %v", got)
 	}
 	waitListening(t, writer.pool)
@@ -156,7 +156,7 @@ func TestListenInvalidatesOtherProcess(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		got := exportJSON(t)(p.Export(c, false))["owner"].(map[string]any)["name"]
+		got := exportJSON(t)(p.Short(c))["owner"].(map[string]any)["name"]
 		if got == "Ann Renamed" {
 			break
 		}

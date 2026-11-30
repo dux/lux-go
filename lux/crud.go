@@ -49,7 +49,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err != nil {
 					return nil, err
 				}
-				return obj.Export(c, true)
+				return Full(c, obj)
 			},
 		})
 	}
@@ -65,7 +65,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err := c.Create(obj); err != nil {
 					return nil, err
 				}
-				return obj.Export(c, true)
+				return Full(c, obj)
 			},
 		})
 	}
@@ -99,7 +99,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err := c.Update(obj); err != nil {
 					return nil, err
 				}
-				return obj.Export(c, true)
+				return Full(c, obj)
 			},
 		})
 	}
@@ -118,7 +118,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 	}
 	if want("list") {
 		app.addAction(&action{
-			Spec:   Spec{Name: s.name + "/list", Summary: "Lists " + s.name + " objects, newest first (small exports), one page at a time."},
+			Spec:   Spec{Name: s.name + "/list", Summary: "Lists " + s.name + " objects, newest first (shorts), one page at a time."},
 			params: pageParams,
 			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
 				limit, cursor, err := readPageParams(fields)
@@ -130,9 +130,13 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 				if err != nil {
 					return nil, err
 				}
-				items, err := exportMany(c, objs, false)
-				if err != nil {
-					return nil, err
+				items := make([]any, 0, len(objs))
+				for _, obj := range objs {
+					v, err := Short(c, obj)
+					if err != nil {
+						return nil, err
+					}
+					items = append(items, v)
 				}
 				return newListPage(items, next), nil
 			},
@@ -140,7 +144,7 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 	}
 }
 
-// listPage is one page of a generated list: small exports and the cursor of the next page, null
+// listPage is one page of a generated list: shorts and the cursor of the next page, null
 // on the last.
 type listPage struct {
 	Items []any   `json:"items"`

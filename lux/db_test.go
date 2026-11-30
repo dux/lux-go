@@ -127,8 +127,9 @@ type Note struct {
 	Slug  string `bun:"slug" lux:"immutable"`
 }
 
-func (n *Note) Export(*Ctx, bool) (any, error) { return map[string]string{"ref": n.Ref}, nil }
-func (*Note) Can(*Ctx, Action) error           { return nil }
+func (n *Note) Short(*Ctx) (any, error) { return map[string]string{"ref": n.Ref}, nil }
+func (n *Note) Full(*Ctx) (any, error)  { return map[string]string{"ref": n.Ref}, nil }
+func (*Note) Can(*Ctx, Action) error    { return nil }
 
 // hookStep appends step to c.Var["hooks"], which every copy of c shares.
 func hookStep(c *Ctx, step string) {
@@ -190,8 +191,9 @@ type Audit struct {
 	Op      string `bun:"op"`
 }
 
-func (*Audit) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*Audit) Can(*Ctx, Action) error         { return nil }
+func (*Audit) Short(*Ctx) (any, error) { return nil, nil }
+func (*Audit) Full(*Ctx) (any, error)  { return nil, nil }
+func (*Audit) Can(*Ctx, Action) error  { return nil }
 
 func registerNotes(app *App) {
 	Register[Note](app, "note")
@@ -348,8 +350,9 @@ type Badge struct {
 	Pinned bool   `bun:"pinned"`
 }
 
-func (b *Badge) Export(*Ctx, bool) (any, error) { return map[string]string{"ref": b.Ref}, nil }
-func (*Badge) Can(*Ctx, Action) error           { return nil }
+func (b *Badge) Short(*Ctx) (any, error) { return map[string]string{"ref": b.Ref}, nil }
+func (b *Badge) Full(*Ctx) (any, error)  { return map[string]string{"ref": b.Ref}, nil }
+func (*Badge) Can(*Ctx, Action) error    { return nil }
 
 // CanSet: only a system job pins a badge.
 func (*Badge) CanSet(_ *Ctx, column string) error {

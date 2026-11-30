@@ -15,7 +15,8 @@ type Task struct {
 	OwnerRef string `bun:"owner_ref"`
 }
 
-func (t *Task) Export(c *Ctx, full bool) (any, error) { return map[string]any{"ref": t.Ref}, nil }
+func (t *Task) Short(*Ctx) (any, error) { return map[string]any{"ref": t.Ref}, nil }
+func (t *Task) Full(*Ctx) (any, error)  { return map[string]any{"ref": t.Ref}, nil }
 
 func (t *Task) Can(c *Ctx, a Action) error {
 	if a == Read || c.UserRef() == t.OwnerRef {

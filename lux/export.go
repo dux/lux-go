@@ -47,38 +47,14 @@ type Invalidator interface {
 	Invalidates() []Key
 }
 
-// Key names one object of model T by ref, for Invalidates.
+// Key names one object of model T by ref, for Invalidates and Includes.
 type Key struct {
 	typ reflect.Type
 	ref string
 }
 
-// KeyOf is the T with ref, for Invalidates.
+// KeyOf is the T with ref, for Invalidates and Includes.
 func KeyOf[T any](ref string) Key { return Key{typ: reflect.TypeFor[T](), ref: ref} }
-
-// ExportList exports items, small or full; it is never nil, so it encodes as [] when empty.
-func ExportList[T any, PT interface {
-	*T
-	Model
-}](c *Ctx, items []PT, full bool) ([]any, error) {
-	objs := make([]Model, len(items))
-	for i, item := range items {
-		objs[i] = item
-	}
-	return exportMany(c, objs, full)
-}
-
-func exportMany(c *Ctx, objs []Model, full bool) ([]any, error) {
-	out := make([]any, 0, len(objs))
-	for _, obj := range objs {
-		v, err := obj.Export(c, full)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, nil
-}
 
 // invalidatedBy is what obj's Invalidates names, deduplicated; refs that cannot exist are skipped.
 func (a *App) invalidatedBy(obj Model) []change {

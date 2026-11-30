@@ -23,8 +23,9 @@ type Card struct {
 	seen []string // what Changed reported, appended by the hooks
 }
 
-func (*Card) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*Card) Can(*Ctx, Action) error         { return nil }
+func (*Card) Short(*Ctx) (any, error) { return nil, nil }
+func (*Card) Full(*Ctx) (any, error)  { return nil, nil }
+func (*Card) Can(*Ctx, Action) error  { return nil }
 
 // watch records the watched fields Changed reports as changed, with their stored values.
 func (cd *Card) watch(hook string) {

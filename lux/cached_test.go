@@ -12,10 +12,17 @@ import (
 	"github.com/uptrace/bun"
 )
 
+type drive struct {
+	bun.BaseModel `bun:"table:drives"`
+	Record
+	Name string `bun:"name"`
+}
+
 type folder struct {
 	bun.BaseModel `bun:"table:folders"`
 	Record
-	Name string `bun:"name"`
+	DriveRef string `bun:"drive_ref"`
+	Name     string `bun:"name"`
 }
 
 type file struct {
@@ -37,11 +44,9 @@ type folderFullJSON struct {
 
 var folderBuilds atomic.Int32
 
-func (f *folder) Export(c *Ctx, full bool) (any, error) {
-	small := folderJSON{Ref: f.Ref, Name: f.Name}
-	if !full {
-		return small, nil
-	}
+func (f *folder) Short(*Ctx) (any, error) { return folderJSON{Ref: f.Ref, Name: f.Name}, nil }
+
+func (f *folder) Full(c *Ctx) (any, error) {
 	files, err := Cached(c, f, func(ctx context.Context) ([]*file, error) {
 		folderBuilds.Add(1)
 		var files []*file
@@ -51,7 +56,7 @@ func (f *folder) Export(c *Ctx, full bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := folderFullJSON{folderJSON: small, Files: []string{}}
+	out := folderFullJSON{folderJSON: folderJSON{Ref: f.Ref, Name: f.Name}, Files: []string{}}
 	for _, x := range files {
 		out.Files = append(out.Files, x.Name)
 	}
@@ -60,15 +65,25 @@ func (f *folder) Export(c *Ctx, full bool) (any, error) {
 
 func (*folder) Can(*Ctx, Action) error { return nil }
 
-func (f *file) Export(*Ctx, bool) (any, error) {
-	return folderJSON{Ref: f.Ref, Name: f.Name}, nil
-}
+func (f *folder) Includes() []Key { return []Key{KeyOf[drive](f.DriveRef)} }
+
+func (f *file) Short(*Ctx) (any, error) { return folderJSON{Ref: f.Ref, Name: f.Name}, nil }
+
+func (f *file) Full(c *Ctx) (any, error) { return f.Short(c) }
 
 func (*file) Can(*Ctx, Action) error { return nil }
 
 func (f *file) Invalidates() []Key { return []Key{KeyOf[folder](f.FolderRef)} }
 
+func (f *file) Includes() []Key { return []Key{KeyOf[folder](f.FolderRef)} }
+
+func (d *drive) Short(*Ctx) (any, error) { return folderJSON{Ref: d.Ref, Name: d.Name}, nil }
+func (d *drive) Full(*Ctx) (any, error)  { return folderJSON{Ref: d.Ref, Name: d.Name}, nil }
+
+func (*drive) Can(*Ctx, Action) error { return nil }
+
 func registerFolders(a *App) {
+	Register[drive](a, "drive")
 	Register[folder](a, "folder")
 	Register[file](a, "file")
 }
@@ -77,7 +92,7 @@ func registerFolders(a *App) {
 func folderFiles(t *testing.T, c *Ctx, f *folder) []string {
 	t.Helper()
 	files := []string{}
-	for _, name := range exportJSON(t)(f.Export(c, true))["files"].([]any) {
+	for _, name := range exportJSON(t)(f.Full(c))["files"].([]any) {
 		files = append(files, name.(string))
 	}
 	return files
@@ -251,5 +266,14 @@ func TestLoadBatchesThroughRowCache(t *testing.T) {
 	}
 	if n := counter.n.Load(); n != 0 {
 		t.Errorf("warm cache user queries = %d, want 0", n)
+	}
+}
+
+func mustCreate(t *testing.T, c *Ctx, objs ...Model) {
+	t.Helper()
+	for _, obj := range objs {
+		if err := c.Create(obj); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

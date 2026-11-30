@@ -164,19 +164,13 @@ func (a *App) serveAction(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	body, err := MarshalJSON(envelope{OK: true, Data: data})
-	if err != nil {
-		return err
-	}
-	c.W.Header().Set("Content-Type", "application/json; charset=utf-8")
-	c.W.WriteHeader(http.StatusOK)
-	_, _ = c.W.Write(body)
-	return nil
+	return c.OK(data)
 }
 
 type envelope struct {
-	OK   bool `json:"ok"`
-	Data any  `json:"data"`
+	OK      bool                      `json:"ok"`
+	Data    any                       `json:"data"`
+	Include map[string]map[string]any `json:"include,omitempty"`
 }
 
 // failure is the envelope with no data key.

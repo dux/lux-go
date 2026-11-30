@@ -36,7 +36,7 @@ type User struct {
 	SessionVersion int    `bun:"session_version" lux:"readonly"`
 }
 
-// UserJSON is a user's small export, also how lists and todos nest users.
+// UserJSON is a user's short export, also how lists and todos nest users.
 type UserJSON struct {
 	Ref    string `json:"ref"`
 	Name   string `json:"name"`
@@ -55,14 +55,13 @@ func (u *User) small() UserJSON {
 	return UserJSON{Ref: u.Ref, Name: u.Name, Email: u.Email, Avatar: u.Avatar}
 }
 
-func (u *User) Export(c *lux.Ctx, full bool) (any, error) {
-	if !full {
-		return u.small(), nil
-	}
+func (u *User) Short(*lux.Ctx) (any, error) { return u.small(), nil }
+
+func (u *User) Full(*lux.Ctx) (any, error) {
 	return UserFullJSON{UserJSON: u.small(), Provider: u.Provider, CreatedAt: u.CreatedAt.Unix(), UpdatedAt: u.UpdatedAt.Unix()}, nil
 }
 
-// people loads users by ref as their small exports (lux.Load: row cache, one query for the
+// people loads users by ref as their short exports (lux.Load: row cache, one query for the
 // misses); users that are gone are missing from the map.
 func people(c *lux.Ctx, refs ...string) (map[string]UserJSON, error) {
 	users, err := lux.Load[User](c, refs)
@@ -76,7 +75,7 @@ func people(c *lux.Ctx, refs ...string) (map[string]UserJSON, error) {
 	return out, nil
 }
 
-// person is ref's small export, nil (JSON null) when the user is gone.
+// person is ref's short export, nil (JSON null) when the user is gone.
 func person(users map[string]UserJSON, ref string) *UserJSON {
 	if u, ok := users[ref]; ok {
 		return &u
@@ -127,18 +126,19 @@ func (l *List) small(users map[string]UserJSON) ListJSON {
 	return out
 }
 
-// Export: the full export carries every todo, newest first. The todo rows are cached with
-// lux.Cached (Todo.Invalidates drops them on every todo write); the people are attached on every
-// call from the row cache, so a renamed user shows at once.
-func (l *List) Export(c *lux.Ctx, full bool) (any, error) {
-	refs := append([]string{l.CreatorRef}, l.MemberRefs...)
-	if !full {
-		users, err := people(c, refs...)
-		if err != nil {
-			return nil, err
-		}
-		return l.small(users), nil
+func (l *List) Short(c *lux.Ctx) (any, error) {
+	users, err := people(c, append([]string{l.CreatorRef}, l.MemberRefs...)...)
+	if err != nil {
+		return nil, err
 	}
+	return l.small(users), nil
+}
+
+// Full carries every todo, newest first. The todo rows are cached with lux.Cached
+// (Todo.Invalidates drops them on every todo write); the people are attached on every call from
+// the row cache, so a renamed user shows at once.
+func (l *List) Full(c *lux.Ctx) (any, error) {
+	refs := append([]string{l.CreatorRef}, l.MemberRefs...)
 	todos, err := lux.Cached(c, l, func(ctx context.Context) ([]*Todo, error) {
 		var todos []*Todo
 		err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", l.Ref).OrderExpr("created_at DESC, ref DESC").Scan(ctx)
@@ -209,18 +209,23 @@ func (t *Todo) small(users map[string]UserJSON) TodoJSON {
 	return TodoJSON{Ref: t.Ref, Title: t.Title, Done: t.Done, DueAt: unix(t.DueAt), ListRef: t.ListRef, UpdatedAt: t.UpdatedAt.Unix(), Creator: person(users, t.CreatorRef)}
 }
 
-func (t *Todo) Export(c *lux.Ctx, full bool) (any, error) {
+func (t *Todo) Short(c *lux.Ctx) (any, error) {
 	users, err := people(c, t.CreatorRef)
 	if err != nil {
 		return nil, err
 	}
-	if !full {
-		return t.small(users), nil
+	return t.small(users), nil
+}
+
+func (t *Todo) Full(c *lux.Ctx) (any, error) {
+	users, err := people(c, t.CreatorRef)
+	if err != nil {
+		return nil, err
 	}
 	return TodoFullJSON{TodoJSON: t.small(users), CreatedAt: t.CreatedAt.Unix()}, nil
 }
 
-// Invalidates makes Todo a lux.Invalidator: a list caches its todo rows (List.Export), so every
+// Invalidates makes Todo a lux.Invalidator: a list caches its todo rows (List.Full), so every
 // todo create, update and delete drops that list's entry.
 func (t *Todo) Invalidates() []lux.Key { return []lux.Key{lux.KeyOf[List](t.ListRef)} }
 
@@ -293,7 +298,7 @@ type debugParams struct {
 	Ref   string `json:"ref" lux:"required" doc:"ref of the object"`
 }
 
-// debugExport loads one object with its Read policy and returns both exports.
+// debugExport loads one object with its Read policy and returns both of its exports.
 func debugExport[T any, PT interface {
 	*T
 	lux.Model
@@ -302,15 +307,15 @@ func debugExport[T any, PT interface {
 	if err != nil {
 		return nil, err
 	}
-	small, err := obj.Export(c, false)
+	short, err := obj.Short(c)
 	if err != nil {
 		return nil, err
 	}
-	full, err := obj.Export(c, true)
+	full, err := obj.Full(c)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"small": small, "full": full}, nil
+	return map[string]any{"short": short, "full": full}, nil
 }
 
 // Main is bin/example: lux's serve, migrate, seed and help.
@@ -343,7 +348,7 @@ func boot() (*lux.App, error) {
 
 func registerActions(app *lux.App) {
 	if cfg.Dev() {
-		lux.API(app, lux.Spec{Name: "debug/export", Summary: "Development only: the small and the full export of one object, for the UI's debug panel."}, func(c *lux.Ctx, p debugParams) (any, error) {
+		lux.API(app, lux.Spec{Name: "debug/export", Summary: "Development only: the short and the full export of one object, for the UI's debug panel."}, func(c *lux.Ctx, p debugParams) (any, error) {
 			switch p.Model {
 			case "user":
 				return debugExport[User](c, p.Ref)
@@ -359,19 +364,19 @@ func registerActions(app *lux.App) {
 	// the static index.html has no CSRF meta tag, so its first call fetches the token here: exempt,
 	// and harmless, since it changes nothing and other sites cannot read the answer
 	app.CSRFExempt("/api/app/info")
-	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, the CSRF token and the current user (small export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
+	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, the CSRF token and the current user (short export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
 		info := map[string]any{"name": c.Var["app_name"], "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "csrf": c.CSRF(), "user": nil}
 		if u := lux.CurrentUser[User](c); u != nil {
-			small, err := u.Export(c, false)
+			short, err := lux.Short(c, u)
 			if err != nil {
 				return nil, err
 			}
-			info["user"] = small
+			info["user"] = short
 		}
 		return info, nil
 	})
 
-	lux.API(app, lux.Spec{Name: "list/check_all", Summary: "Checks off every open todo of a list with one SQL update; returns the changed todos (small exports)."}, func(c *lux.Ctx, p refParams) (any, error) {
+	lux.API(app, lux.Spec{Name: "list/check_all", Summary: "Checks off every open todo of a list with one SQL update; returns the changed todos (short exports)."}, func(c *lux.Ctx, p refParams) (any, error) {
 		list, err := lux.Find[List](c, p.Ref)
 		if err != nil {
 			return nil, err
@@ -398,7 +403,7 @@ func registerActions(app *lux.App) {
 				return nil, err
 			}
 		}
-		return lux.ExportList(c, todos, false)
+		return lux.ShortList(c, todos)
 	})
 
 	lux.API(app, lux.Spec{Name: "list/clear_done", Summary: "Deletes the done todos of a list in one transaction; returns how many."}, func(c *lux.Ctx, p refParams) (any, error) {
@@ -467,7 +472,7 @@ func registerActions(app *lux.App) {
 				return nil, err
 			}
 		}
-		return list.Export(c, true)
+		return lux.Full(c, list)
 	})
 }
 

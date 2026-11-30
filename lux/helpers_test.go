@@ -56,10 +56,9 @@ func (u *User) small() *testUser {
 	return &testUser{Ref: u.Ref, Name: u.Name, Email: u.Email, Avatar: u.Avatar}
 }
 
-func (u *User) Export(c *Ctx, full bool) (any, error) {
-	if !full {
-		return u.small(), nil
-	}
+func (u *User) Short(*Ctx) (any, error) { return u.small(), nil }
+
+func (u *User) Full(*Ctx) (any, error) {
 	return testUserFull{testUser: *u.small(), CreatedAt: u.CreatedAt}, nil
 }
 
@@ -99,22 +98,29 @@ type testProjectFull struct {
 	Description string `json:"description"`
 }
 
-func (p *Project) Export(c *Ctx, full bool) (any, error) {
-	users, err := Load[User](c, []string{p.CreatorRef, p.OwnerRef})
+func (p *Project) Short(c *Ctx) (any, error) { return p.short(c) }
+
+func (p *Project) Full(c *Ctx) (any, error) {
+	out, err := p.short(c)
 	if err != nil {
 		return nil, err
 	}
+	return testProjectFull{testProject: out, Description: p.Description}, nil
+}
+
+func (p *Project) short(c *Ctx) (testProject, error) {
 	out := testProject{Ref: p.Ref, Name: p.Name}
+	users, err := Load[User](c, []string{p.CreatorRef, p.OwnerRef})
+	if err != nil {
+		return out, err
+	}
 	if u, ok := users[p.CreatorRef]; ok {
 		out.Creator = u.small()
 	}
 	if u, ok := users[p.OwnerRef]; ok {
 		out.Owner = u.small()
 	}
-	if !full {
-		return out, nil
-	}
-	return testProjectFull{testProject: out, Description: p.Description}, nil
+	return out, nil
 }
 
 func (p *Project) Can(c *Ctx, a Action) error {
@@ -242,7 +248,7 @@ func decode(t *testing.T, body string) map[string]any {
 	return out
 }
 
-// exportJSON marshals an export and parses it back: exportJSON(t)(obj.Export(c, false)). Go
+// exportJSON marshals an export and parses it back: exportJSON(t)(obj.Short(c)). Go
 // forwards a multi-value call only when it is the sole argument, hence the inner func.
 func exportJSON(t *testing.T) func(v any, err error) map[string]any {
 	return func(v any, err error) map[string]any {

@@ -165,7 +165,7 @@ func (a *App) Close() {
 // NewCtx is a guest context outside any request, for seeds and jobs; wrap it in AsSystem to skip
 // policies.
 func (a *App) NewCtx(ctx context.Context) *Ctx {
-	return &Ctx{App: a, ctx: ctx, Var: map[string]any{}, sess: &Session{}}
+	return &Ctx{App: a, ctx: ctx, Var: map[string]any{}, sess: &Session{}, incl: &included{}}
 }
 
 // Before adds a hook that runs before every request, static files included, after the current
@@ -254,7 +254,7 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
-	c := &Ctx{App: a, W: sw, Var: map[string]any{"current_user": nil}}
+	c := &Ctx{App: a, W: sw, Var: map[string]any{"current_user": nil}, incl: &included{}}
 	a.startDev(c, r)
 	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, c))
 	c.R = r
@@ -307,7 +307,7 @@ func (a *App) wrap(h HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, ok := r.Context().Value(ctxKey{}).(*Ctx)
 		if !ok {
-			c = &Ctx{App: a, W: w, Var: map[string]any{}}
+			c = &Ctx{App: a, W: w, Var: map[string]any{}, incl: &included{}}
 		}
 		c.R = r
 		if err := h(c); err != nil {

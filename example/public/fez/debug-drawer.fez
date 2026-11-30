@@ -1,6 +1,6 @@
 <info>
   <ul>
-    <li>Development only: the small and the full export of one object, as the server builds them now</li>
+    <li>Development only: the short and the full export of one object, as the server builds them now</li>
     <li><code>Debug.open('todo', ref)</code> calls <code>debug/export</code> and <code>GET /debug/cache</code></li>
   </ul>
 </info>
@@ -119,9 +119,9 @@
       {#await state.data}
         <p>Loading...</p>
       {:then data}
-        <h3>Small export</h3>
-        <p>Used in lists and whenever another object nests this one; nested objects are always small.</p>
-        <pre>{json(data.small)}</pre>
+        <h3>Short export</h3>
+        <p>Used in lists and whenever another object nests this one; nested objects are always short.</p>
+        <pre>{json(data.short)}</pre>
         <h3>Full export</h3>
         <p>What show, create and update return.</p>
         <pre>{json(data.full)}</pre>

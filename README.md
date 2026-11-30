@@ -142,7 +142,7 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 
 Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns.
 Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `[]string` (`text[]`), `[]float64` (`double precision[]`) and `map[string]any` (`jsonb`), or a pointer to one; the two slices need `,array`.
-A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Export` and `Can`.
+A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Short`, `Full` and `Can`.
 `lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
 `immutable` is set on create only: `c.Update` and the generated update fail with a field error `can't be changed` when its value differs from the stored row.
 lux owns the `Record`: `ref`, `created_at` and `creator_ref` are immutable on every model, only a system context presets `ref` or another user's `creator_ref` on create (else a 403 field error `can't be set`), and the stamps are always lux's.
@@ -331,8 +331,15 @@ Every store implements the `cache.Store` interface (`Get`, `GetMulti`, `Set`, `S
 
 ## Exports
 
-`Export(c, full) (any, error)` returns the object as plain Go data that lux encodes as JSON: the small export (lists, nesting) when `full` is false, the full one (show, create, update) when true.
-Exports are built on every call; `lux.ExportList(c, items, full)` exports a slice.
+A model has three shapes: the row (the Go struct, which stays on the server), the short export and the full export.
+`Short(c) (any, error)` is the object as a list item, plain Go data that lux encodes as JSON: plain values and the refs of what it points to, the same for every viewer.
+`Full(c) (any, error)` is the object on its own (show, create, update): the short plus its long fields and the shorts of the children it lists.
+Exports are built on every call; wrap costly parts in `lux.Cached`.
+
+Call them through `lux.Short(c, obj)`, `lux.Full(c, obj)` and `lux.ShortList(c, items)` (never nil, so an empty slice encodes as `[]`), which also record what the object's optional `Includes() []lux.Key` names: the objects a client needs, as shorts, to show this one (a task its board and status, `lux.KeyOf[Board](t.BoardRef)`).
+An API answer carries their shorts once each in `include`, by model name and ref (`{"board": {"<ref>": {...}}}`), recursively: what an included object's `Includes` names comes too.
+`c.Included()` returns the same map for a page, after its view ran, to hand to its client; missing and soft-deleted objects are left out.
+No policy is checked, as with `lux.Load`: an included object is shown through the one that names it.
 
 `lux.Load[User](c, refs)` returns the objects with those refs, keyed by ref, through the row cache: cached rows are reused and the misses load in one query.
 It checks no policy, so use it for objects the caller already sees through the object that nests them (a list's owner and members).
@@ -359,12 +366,12 @@ lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lu
 	if err != nil {
 		return nil, err
 	}
-	return lux.ExportList(c, projects, false), nil
+	return lux.ShortList(c, projects)
 })
 ```
 
 Calls are `POST /api/<group>/<action>` with `Content-Type: application/json` and one JSON object as the body; a call without params may send an empty body without a Content-Type.
-Answers are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","fields"}}`.
+Answers are `{"ok":true,"data":...,"include":{...}}` (`include` only when the exports named objects, see [Exports](#exports)) or `{"ok":false,"error":{"code","message","fields"}}`.
 `GET /api` is the guide (HTML in a browser, `?format=md` for markdown) and `GET /api/openapi.json` the OpenAPI 3.1 document.
 
 `app.APIBefore(func(c *lux.Ctx, name string, p lux.APIParams) error)` runs before every action, custom and generated, once its params passed the action's checks: `name` is `group/action` and `p` the body by param name (`p.String("project_ref")` reads a string param).
@@ -485,7 +492,7 @@ Groups and `static` exclude each other: its `/` catch-all would hide every group
 `GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
 The server allows 10s for the request headers, 30s for the whole request with its body, 60s from the headers to the end of the answer and keeps idle connections 120s; a handler that needs longer, such as a slow upload, extends its own deadlines with `rc := http.NewResponseController(c.W)`, `rc.SetReadDeadline(...)` and `rc.SetWriteDeadline(...)`.
 `c.JSON(status, v)` writes `lux.MarshalJSON(v)`, the API envelope's encoding: `json.Marshal` without HTML escaping (`<`, `>` and `&` stay as they are).
-`c.OK(data)` answers 200 with the API's success envelope `{"ok":true,"data":...}`, for a plain route that speaks the API's format (a multipart upload, a webhook); its errors already get the failure envelope under `/api/`.
+`c.OK(data)` answers 200 with the API's success envelope `{"ok":true,"data":...}` (with `include` as in the API), for a plain route that speaks the API's format (a multipart upload, a webhook); its errors already get the failure envelope under `/api/`.
 
 ## Errors
 
@@ -783,7 +790,7 @@ bin/example
 It creates the `lux_go_example` database on your local Postgres unless it exists, then starts the app (`go run . serve` in `./example`; set `PORT` to move it off 3000).
 In development the app migrates and seeds on start (`OnServe`): the dev user with a "Getting started" list and a "Groceries" list shared with Ana Friend (`ana@example.com`), once.
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
-In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its small and full export and the cache stats.
+In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its short and full export and the cache stats.
 
 The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` loads `public/app.css` (theme), `public/app.js` (API and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `todo-form`, `list-form`, `app-dialog`, `debug-drawer`, `app-toast`).
 `index.html` and the server pages' layout (`views/layouts/main.html`) both wrap their content in `<div id="main" class="pjax">` and load the same `app.css`, Fez and `app.js`, so links between them swap that container through `Fez.pjax` instead of reloading.
@@ -808,9 +815,9 @@ Where each feature is used:
 | `LogoutAll`, `Logout` | "Log out everywhere"; `POST /logout` |
 | `Session`, `CSRF`, `CSRFExempt` | the layout's `csrf-token` meta tag, `app/info` (exempt) hands out the token, `api()` sends `X-CSRF-Token`, the logout form a `_csrf` field |
 | `Tx` | `list/clear_done`, `list/delete`, the seed |
-| Bulk Bun update, `Invalidate`, `ExportList` | `list/check_all` (`NewUpdate` ... `Returning("ref")`) |
-| `Export`, `Load` | list owner and members, todo creator (`people`), `debug/export` |
-| `Cached`, `Invalidator`, `KeyOf` | `List.Export` caches its todo rows; `Todo.Invalidates` drops them |
+| Bulk Bun update, `Invalidate`, `ShortList` | `list/check_all` (`NewUpdate` ... `Returning("ref")`) |
+| `Short`, `Full`, `Load` | list owner and members, todo creator (`people`), `debug/export` |
+| `Cached`, `Invalidator`, `KeyOf` | `List.Full` caches its todo rows; `Todo.Invalidates` drops them |
 | Conflicts | the UI sends `updated_at` on every toggle, todo edit and rename |
 | Nullable update | `todo-form` sends `due_at: null` to remove a due date |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |

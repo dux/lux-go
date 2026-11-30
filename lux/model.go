@@ -44,12 +44,16 @@ func (r *Record) AfterScanRow(ctx context.Context) error {
 	return nil
 }
 
-// Model is a struct that embeds lux.Record, exports itself and has a policy.
+// Model is a struct that embeds lux.Record, exports itself in two shapes and has a policy. The
+// struct is the row: it stays on the server.
 type Model interface {
 	record() *Record
-	// Export is the object as JSON-encodable Go data: the small export (lists, nesting) when
-	// full is false, else the full one (show, create, update). Wrap costly parts in lux.Cached.
-	Export(c *Ctx, full bool) (any, error)
+	// Short is the object as a list item, JSON-encodable Go data: plain values and the refs of
+	// what it points to, the same for every viewer. Lists and the include map carry it.
+	Short(c *Ctx) (any, error)
+	// Full is the object on its own (show, create, update): the short plus its long fields and
+	// the shorts of the children it lists. Wrap costly parts in lux.Cached.
+	Full(c *Ctx) (any, error)
 	Can(c *Ctx, a Action) error
 }
 
@@ -79,8 +83,9 @@ type schema struct {
 	typ         reflect.Type
 	fields      []field // in Bun's order: ref first
 	byColumn    map[string]*field
-	indexes     []Index           // from Indexer
-	uniques     map[string]string // unique index name -> the column a violation is reported on
+	indexes     []Index                                               // from Indexer
+	uniques     map[string]string                                     // unique index name -> the column a violation is reported on
+	load        func(c *Ctx, refs []string) (map[string]Model, error) // Load[T], for the include map
 }
 
 type field struct {
@@ -163,6 +168,14 @@ func Register[T any, PT interface {
 	app.models = append(app.models, s)
 	app.byName[name] = s
 	app.byType[typ] = s
+	s.load = func(c *Ctx, refs []string) (map[string]Model, error) {
+		objs, err := Load[T, PT](c, refs)
+		out := make(map[string]Model, len(objs))
+		for ref, obj := range objs {
+			out[ref] = obj
+		}
+		return out, err
+	}
 	registerCRUD(app, s, o)
 }
 

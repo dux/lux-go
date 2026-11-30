@@ -476,7 +476,7 @@ func (a *App) registerAuthActions() {
 			if u == nil {
 				return nil, nil
 			}
-			return u.Export(c, true)
+			return Full(c, u)
 		},
 	}, {
 		Spec: Spec{Name: "auth/logout", Summary: "Clears this browser's session: the login and everything else in it.", Public: true},

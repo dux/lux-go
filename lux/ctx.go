@@ -32,6 +32,7 @@ type Ctx struct {
 	apiResults map[string]any // the api template func's results by action and params
 	group      *Group         // the group claiming the request host (App.hostGroup)
 	dbg        *debugLog      // the request's views and SQL while the verbose log is on
+	incl       *included      // shared by copies; what the exports name through Includes (short.go)
 }
 
 // setUser makes u the request's user, also as Var["current_user"].
@@ -92,9 +93,16 @@ func (c *Ctx) JSON(status int, v any) error {
 	return err
 }
 
-// OK answers 200 with the API's success envelope {"ok":true,"data":data}, for a plain route
-// that speaks the API's format (an upload, a webhook).
-func (c *Ctx) OK(data any) error { return c.JSON(http.StatusOK, envelope{OK: true, Data: data}) }
+// OK answers 200 with the API's success envelope {"ok":true,"data":data}, plus "include" when
+// data's exports named objects through Includes, for a plain route that speaks the API's format
+// (an upload, a webhook).
+func (c *Ctx) OK(data any) error {
+	include, err := c.Included()
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, envelope{OK: true, Data: data, Include: include})
+}
 
 // MarshalJSON is json.Marshal without HTML escaping (<, > and & stay as they are), as every lux
 // JSON response writes it.

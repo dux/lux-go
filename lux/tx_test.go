@@ -41,7 +41,7 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 	app := newApp(t, nil, nil)
 	ann := createUser(t, app, "ann@example.com", "Ann")
 	p := createProject(t, app, ann, "Alpha", ann)
-	if got := exportJSON(t)(p.Export(as(app, ann), false))["owner"].(map[string]any)["name"]; got != "Ann" {
+	if got := exportJSON(t)(p.Short(as(app, ann)))["owner"].(map[string]any)["name"]; got != "Ann" {
 		t.Fatalf("owner = %v", got)
 	}
 	boom := errors.New("boom")
@@ -79,7 +79,7 @@ func TestTxCommitAndSavepoint(t *testing.T) {
 	if len(names) != 2 || !names["Alpha"] || !names["Kept"] {
 		t.Errorf("projects after commit = %v, want Alpha and Kept", names)
 	}
-	if got := exportJSON(t)(p.Export(as(app, ann), false))["owner"].(map[string]any)["name"]; got != "Ann Renamed" {
+	if got := exportJSON(t)(p.Short(as(app, ann)))["owner"].(map[string]any)["name"]; got != "Ann Renamed" {
 		t.Errorf("owner after commit = %v", got)
 	}
 }

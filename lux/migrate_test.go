@@ -18,8 +18,9 @@ type itemV1 struct {
 	Title string `bun:"title" lux:"unique"`
 }
 
-func (*itemV1) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*itemV1) Can(*Ctx, Action) error         { return nil }
+func (*itemV1) Short(*Ctx) (any, error) { return nil, nil }
+func (*itemV1) Full(*Ctx) (any, error)  { return nil, nil }
+func (*itemV1) Can(*Ctx, Action) error  { return nil }
 
 type itemV2 struct {
 	bun.BaseModel `bun:"table:items"`
@@ -31,8 +32,9 @@ type itemV2 struct {
 	Point []float64 `bun:"point,array"`
 }
 
-func (*itemV2) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*itemV2) Can(*Ctx, Action) error         { return nil }
+func (*itemV2) Short(*Ctx) (any, error) { return nil, nil }
+func (*itemV2) Full(*Ctx) (any, error)  { return nil, nil }
+func (*itemV2) Can(*Ctx, Action) error  { return nil }
 
 func columns(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
@@ -149,8 +151,9 @@ type itemMember struct {
 	Role     string `bun:"role"`
 }
 
-func (*itemMember) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*itemMember) Can(*Ctx, Action) error         { return nil }
+func (*itemMember) Short(*Ctx) (any, error) { return nil, nil }
+func (*itemMember) Full(*Ctx) (any, error)  { return nil, nil }
+func (*itemMember) Can(*Ctx, Action) error  { return nil }
 func (*itemMember) Indexes() []Index {
 	return []Index{
 		{Columns: []string{"user_ref", "realm_ref"}, Unique: true},
@@ -198,9 +201,10 @@ type itemMemberV2 struct {
 	Role     *string `bun:"role"`
 }
 
-func (*itemMemberV2) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*itemMemberV2) Can(*Ctx, Action) error         { return nil }
-func (*itemMemberV2) Indexes() []Index               { return (*itemMember)(nil).Indexes() }
+func (*itemMemberV2) Short(*Ctx) (any, error) { return nil, nil }
+func (*itemMemberV2) Full(*Ctx) (any, error)  { return nil, nil }
+func (*itemMemberV2) Can(*Ctx, Action) error  { return nil }
+func (*itemMemberV2) Indexes() []Index        { return (*itemMember)(nil).Indexes() }
 
 // A field that became a pointer makes its NOT NULL column nullable and drops the default lux gave
 // it, so a nil value stores NULL and rows without one do not collide on a unique index; a default
@@ -253,8 +257,9 @@ type providerLink struct {
 	IdentityProviderName string `bun:"identity_provider_name"`
 }
 
-func (*providerLink) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*providerLink) Can(*Ctx, Action) error         { return nil }
+func (*providerLink) Short(*Ctx) (any, error) { return nil, nil }
+func (*providerLink) Full(*Ctx) (any, error)  { return nil, nil }
+func (*providerLink) Can(*Ctx, Action) error  { return nil }
 func (*providerLink) Indexes() []Index {
 	return []Index{{Columns: []string{"organization_ref", "external_identifier", "identity_provider_name"}, Unique: true}}
 }
@@ -290,9 +295,10 @@ type badIndex struct {
 	Record
 }
 
-func (*badIndex) Export(*Ctx, bool) (any, error) { return nil, nil }
-func (*badIndex) Can(*Ctx, Action) error         { return nil }
-func (*badIndex) Indexes() []Index               { return []Index{{Columns: []string{"nope"}}} }
+func (*badIndex) Short(*Ctx) (any, error) { return nil, nil }
+func (*badIndex) Full(*Ctx) (any, error)  { return nil, nil }
+func (*badIndex) Can(*Ctx, Action) error  { return nil }
+func (*badIndex) Indexes() []Index        { return []Index{{Columns: []string{"nope"}}} }
 
 func TestIndexesUnknownColumnPanics(t *testing.T) {
 	cfg := &Config{}

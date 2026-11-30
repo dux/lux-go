@@ -15,9 +15,11 @@ type Draft struct {
 
 func (d *Draft) Deleted() bool { return d.IsDeleted }
 
-func (d *Draft) Export(c *Ctx, full bool) (any, error) {
+func (d *Draft) Short(c *Ctx) (any, error) {
 	return map[string]any{"ref": d.Ref, "title": d.Title}, nil
 }
+
+func (d *Draft) Full(c *Ctx) (any, error) { return d.Short(c) }
 
 func (d *Draft) Can(c *Ctx, a Action) error { return nil }
 
