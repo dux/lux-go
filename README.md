@@ -200,7 +200,7 @@ Connections run with `TimeZone=UTC`, so `timestamp` columns of an existing datab
 lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through the cache, with the Read policy), and `c.Create(obj)`, `c.Update(obj)`, `c.Delete(obj)` (refs, timestamps, policies, validation, hooks, cache invalidation in every process).
 `c.Create` sets `creator_ref` (unless a system context preset it) and `updater_ref` to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
-A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
+A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row (it cascades through `T`'s `Invalidates` like a write), or for each object whose `lux.Cached` entries hold those rows.
 `lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access), `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) and the generated show, update and delete also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
 
 Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then the hooks around the statement.
@@ -311,6 +311,7 @@ err = app.Cache().Clear(ctx)
 * `Fetch` runs `fn` once for concurrent callers of one key in a process, and they share its result; when the caller whose `fn` ran was cancelled, the others run `fn` themselves. `FetchMulti` calls `fn` once per call with the missing keys, each once, in the order given.
 * The cache is an optimisation for `Fetch` and `FetchMulti`: a store error is logged and the value is computed and returned anyway. `Get`, `GetMulti`, `Set`, `SetMulti`, `Delete` and `Clear` return store errors.
 * A `Fetch` can store a value computed before a concurrent `Delete` of its key; give entries a ttl, or cache model data with `lux.Cached`, which guards against that.
+* Pick the cache by what ends an entry: `cache.Fetch` with a ttl for a value that may be up to that old whatever is written (a stats count for a minute); `lux.Cached` for a value built from models, which drops when they are written.
 
 | `cache.store` | Store | for |
 | --- | --- | --- |
@@ -345,10 +346,24 @@ An export that names objects its row does not (a board's members, read from thei
 `lux.Load[User](c, refs)` returns the objects with those refs, keyed by ref, through the row cache: cached rows are reused and the misses load in one query.
 It checks no policy, so use it for objects the caller already sees through the object that nests them (a list's owner and members).
 
-`lux.Cached(c, obj, func(ctx) (V, error))` caches what an export wants cached, keyed by `obj`, as JSON.
-The entry drops when `obj` is updated or deleted, and when a model whose `Invalidates() []lux.Key` names `obj` is created, updated or deleted (`lux.KeyOf[List](t.ListRef)`): a todo drops its list's entry, both lists' when it moves.
+`lux.Cached(c, name, deps, func(ctx) (V, error))` caches a value built from models, as JSON, until a write makes it stale.
+`name` is unique per use (`"list/todos"`), `deps` the objects the value is built from: one entry per name and deps, so a value per user puts the user in `deps`, and one object can hold several entries.
+
+```go
+members, err := lux.Cached(c, "space/members", []lux.Model{space}, buildMembers)
+widget, err := lux.Cached(c, "space/widget", []lux.Model{space, user}, buildWidget) // per user
+```
+
+An entry drops when a dep is updated or deleted, and when a model whose `Invalidates() []lux.Key` names a dep is created, updated or deleted (`lux.KeyOf[List](t.ListRef)`): a todo drops its list's entries, both lists' when it moves.
+The drop cascades: an object named in `Invalidates` whose own model has `Invalidates` drops what that names, so each model names only its direct parents (a comment its task, the task its board, the board its space), and a comment drops the space's entries.
 Writes send `pg_notify('lux_cache', ...)`; every running process drops those entries from its in-memory cache.
-A value built from an object read before a concurrent write is returned but never cached, so the cache cannot go back to old data; inside `lux.Tx` nothing is cached.
+A value built from a dep read before a concurrent write is returned but never cached, so the cache cannot go back to old data; inside `lux.Tx` nothing is cached.
+
+The build's queries run on the `ctx` it gets.
+Outside production lux checks the model rows they read (scanned through Bun, or from the row cache by `Load` and `Find`): each must be a dep, or a row whose `Invalidates` chain reaches a dep.
+Any other row is data a write would not refresh: in test `Cached` returns an error naming it, in development it logs a warning once per name.
+Add the object to `deps`, have its model's `Invalidates` name a dep, or cache only refs and load the rows with `lux.Load` outside the build (the row cache keeps them fresh).
+Queries that scan no model (`Table(...).Column(...)` into plain values) are not checked; a model scanned with some columns (`Column(...)`) must include those its `Invalidates` reads.
 
 ## API
 
@@ -818,7 +833,7 @@ Where each feature is used:
 | `Tx` | `list/clear_done`, `list/delete`, the seed |
 | Bulk Bun update, `Invalidate`, `ShortList` | `list/check_all` (`NewUpdate` ... `Returning("ref")`) |
 | `Short`, `Full`, `Load` | list owner and members, todo creator (`people`), `debug/export` |
-| `Cached`, `Invalidator`, `KeyOf` | `List.Full` caches its todo rows; `Todo.Invalidates` drops them |
+| `Cached`, `Invalidator`, `KeyOf` | `List.Full` caches its todo rows (`"list/todos"`); `Todo.Invalidates` drops them |
 | Conflicts | the UI sends `updated_at` on every toggle, todo edit and rename |
 | Nullable update | `todo-form` sends `due_at: null` to remove a due date |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |

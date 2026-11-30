@@ -65,6 +65,7 @@ type App struct {
 	mailSlots        chan struct{} // one per running background send
 	mailWG           sync.WaitGroup
 	streams          *streamHub // SessionChannels, Publish
+	warnedReads      sync.Map   // lux.Cached names whose dependency warning is logged (deps.go)
 
 	aead         cipher.AEAD // seals the session cookie
 	csrfExempt   []string    // path prefixes
@@ -143,7 +144,7 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		mailSlots: make(chan struct{}, mailSenders),
 		streams:   newStreamHub(),
 	}
-	a.db = a.db.WithQueryHook(epochHook{a.rows}).WithQueryHook(debugHook{a})
+	a.db = a.db.WithQueryHook(epochHook{cache: a.rows, reads: cfg.Env != "production"}).WithQueryHook(debugHook{a})
 	a.initDebug()
 	return a, nil
 }

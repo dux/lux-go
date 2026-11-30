@@ -21,26 +21,37 @@ type entry struct {
 	val     []byte
 	expires time.Time // zero = never
 	cost    int64
+	tags    []string
+}
+
+// Tag names what an entry is built from, with the token (see Epoch) taken before that was read.
+type Tag struct {
+	Name  string
+	Since uint64
 }
 
 // LRU is an in-memory cache of bytes bounded by bytes, with per-entry TTL: lux's row and export
 // cache, and the Memory store. It is safe for concurrent use.
 //
+// An entry may carry tags, the names of what it was built from: deleting a tag removes every
+// entry that carries it, as deleting a key removes that key's entry.
+//
 // Reads that race with deletes are guarded by epochs: take Epoch() before reading the source
-// data, then store with SetSince or FetchSince. A key deleted after that token is not stored,
-// so a slow read can never put back data older than a concurrent delete.
+// data, then store with SetSince or FetchSince. A key or tag deleted after that token is not
+// stored, so a slow read can never put back data older than a concurrent delete.
 type LRU struct {
 	mu        sync.Mutex
 	maxBytes  int64
 	usedBytes int64
 	lru       *list.List // front = most recently used
 	items     map[string]*list.Element
+	tagged    map[string]map[string]struct{} // tag -> keys of the entries that carry it
 	group     singleflight.Group
 	hits      atomic.Int64
 	misses    atomic.Int64
 
 	epoch      uint64            // bumped by every Delete and Clear
-	deleted    map[string]uint64 // key -> epoch of its last delete
+	deleted    map[string]uint64 // key or tag -> epoch of its last delete
 	floor      uint64            // tokens below it are refused: their deletes were forgotten
 	maxDeleted int
 }
@@ -58,6 +69,7 @@ func NewLRU(maxBytes int64) *LRU {
 		maxBytes:   maxBytes,
 		lru:        list.New(),
 		items:      map[string]*list.Element{},
+		tagged:     map[string]map[string]struct{}{},
 		deleted:    map[string]uint64{},
 		maxDeleted: defaultMaxDeleted,
 	}
@@ -96,23 +108,33 @@ func (c *LRU) Epoch() uint64 {
 func (c *LRU) Set(key string, val []byte, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.set(key, val, ttl)
+	c.set(key, val, ttl, nil)
 }
 
-// SetSince stores val only when key was not deleted after the token since, and reports whether
-// it did.
-func (c *LRU) SetSince(key string, val []byte, ttl time.Duration, since uint64) bool {
+// SetSince stores val only when key was not deleted after the token since nor any tag after its
+// own token, and reports whether it did. Deleting a tag's Name later removes the entry.
+func (c *LRU) SetSince(key string, val []byte, ttl time.Duration, since uint64, tags ...Tag) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if since < c.floor || c.deleted[key] > since {
 		return false
 	}
-	c.set(key, val, ttl)
+	names := make([]string, len(tags))
+	for i, tag := range tags {
+		if tag.Since < c.floor || c.deleted[tag.Name] > tag.Since {
+			return false
+		}
+		names[i] = tag.Name
+	}
+	c.set(key, val, ttl, names)
 	return true
 }
 
-func (c *LRU) set(key string, val []byte, ttl time.Duration) {
+func (c *LRU) set(key string, val []byte, ttl time.Duration, tags []string) {
 	cost := int64(len(key)+len(val)) + entryOverhead
+	for _, tag := range tags {
+		cost += int64(len(tag))
+	}
 	var expires time.Time
 	if ttl > 0 {
 		expires = time.Now().Add(ttl)
@@ -126,11 +148,20 @@ func (c *LRU) set(key string, val []byte, ttl time.Duration) {
 	for c.usedBytes+cost > c.maxBytes {
 		c.remove(c.lru.Back())
 	}
-	c.items[key] = c.lru.PushFront(&entry{key: key, val: val, expires: expires, cost: cost})
+	c.items[key] = c.lru.PushFront(&entry{key: key, val: val, expires: expires, cost: cost, tags: tags})
 	c.usedBytes += cost
+	for _, tag := range tags {
+		keys := c.tagged[tag]
+		if keys == nil {
+			keys = map[string]struct{}{}
+			c.tagged[tag] = keys
+		}
+		keys[key] = struct{}{}
+	}
 }
 
-// Delete removes keys, and keeps reads that started earlier from storing them again.
+// Delete removes keys and the entries tagged with any of them, and keeps reads that started
+// earlier from storing them again.
 func (c *LRU) Delete(keys ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -138,6 +169,9 @@ func (c *LRU) Delete(keys ...string) {
 	for _, key := range keys {
 		if el, ok := c.items[key]; ok {
 			c.remove(el)
+		}
+		for tagged := range c.tagged[key] {
+			c.remove(c.items[tagged])
 		}
 		c.deleted[key] = c.epoch
 	}
@@ -153,6 +187,7 @@ func (c *LRU) Clear() {
 	defer c.mu.Unlock()
 	c.lru.Init()
 	c.items = map[string]*list.Element{}
+	c.tagged = map[string]map[string]struct{}{}
 	c.usedBytes = 0
 	c.epoch++
 	c.deleted = map[string]uint64{}
@@ -166,18 +201,22 @@ func (c *LRU) Fetch(key string, ttl time.Duration, fn func() ([]byte, error)) ([
 	return c.FetchSince(key, ttl, c.Epoch(), fn)
 }
 
-// FetchSince is Fetch for data read at the token since (see Epoch): callers with different
-// tokens never share one fn run.
-func (c *LRU) FetchSince(key string, ttl time.Duration, since uint64, fn func() ([]byte, error)) ([]byte, error) {
+// FetchSince is Fetch for data read at the token since, stored with tags (see SetSince): callers
+// with different tokens never share one fn run.
+func (c *LRU) FetchSince(key string, ttl time.Duration, since uint64, fn func() ([]byte, error), tags ...Tag) ([]byte, error) {
 	if val, ok := c.Get(key); ok {
 		return val, nil
 	}
-	val, err, _ := c.group.Do(key+"\x00"+strconv.FormatUint(since, 10), func() (any, error) {
+	flight := key + "\x00" + strconv.FormatUint(since, 10)
+	for _, tag := range tags {
+		flight += "\x00" + strconv.FormatUint(tag.Since, 10)
+	}
+	val, err, _ := c.group.Do(flight, func() (any, error) {
 		val, err := fn()
 		if err != nil {
 			return nil, err
 		}
-		c.SetSince(key, val, ttl, since)
+		c.SetSince(key, val, ttl, since, tags...)
 		return val, nil
 	})
 	if err != nil {
@@ -197,4 +236,11 @@ func (c *LRU) remove(el *list.Element) {
 	e := c.lru.Remove(el).(*entry)
 	delete(c.items, e.key)
 	c.usedBytes -= e.cost
+	for _, tag := range e.tags {
+		keys := c.tagged[tag]
+		delete(keys, e.key)
+		if len(keys) == 0 {
+			delete(c.tagged, tag)
+		}
+	}
 }

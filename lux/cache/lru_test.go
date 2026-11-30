@@ -163,6 +163,43 @@ func TestSetSinceRefusesDataOlderThanADelete(t *testing.T) {
 	}
 }
 
+func TestTagDeleteDropsTaggedEntries(t *testing.T) {
+	c := NewLRU(1 << 20)
+	before := c.Epoch()
+	t1, t2 := Tag{Name: "t1", Since: before}, Tag{Name: "t2", Since: before}
+	c.SetSince("a", []byte("1"), 0, before, t1)
+	c.SetSince("b", []byte("2"), 0, before, t1, t2)
+	c.SetSince("c", []byte("3"), 0, before, t2)
+	c.Delete("t1")
+	for key, want := range map[string]bool{"a": false, "b": false, "c": true} {
+		if _, ok := c.Get(key); ok != want {
+			t.Errorf("%s cached = %v, want %v", key, ok, want)
+		}
+	}
+	if c.SetSince("d", []byte("4"), 0, before, t2, t1) {
+		t.Error("stored data read before a delete of its tag")
+	}
+	now := c.Epoch()
+	if !c.SetSince("d", []byte("4"), 0, before, t2, Tag{Name: "t1", Since: now}) {
+		t.Error("refused data whose tag was read after the tag's delete")
+	}
+}
+
+func TestRemovedEntriesLeaveNoTags(t *testing.T) {
+	c := NewLRU(200)
+	tag := func(name string) Tag { return Tag{Name: name, Since: c.Epoch()} }
+	c.SetSince("a", make([]byte, 100), 0, c.Epoch(), tag("t"))
+	c.SetSince("b", make([]byte, 100), 0, c.Epoch(), tag("t")) // evicts a
+	c.SetSince("b", []byte("x"), 0, c.Epoch(), tag("u"))      // replaces b, now untagged by t
+	if _, ok := c.tagged["t"]; ok {
+		t.Errorf("tag t still indexes %v", c.tagged["t"])
+	}
+	c.Delete("b")
+	if len(c.tagged) != 0 {
+		t.Errorf("tags left after the last entry went: %v", c.tagged)
+	}
+}
+
 func TestFetchDoesNotCacheValueDeletedWhileComputing(t *testing.T) {
 	c := NewLRU(1 << 20)
 	val, err := c.Fetch("k", 0, func() ([]byte, error) {

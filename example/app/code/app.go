@@ -139,7 +139,7 @@ func (l *List) Short(c *lux.Ctx) (any, error) {
 // the row cache, so a renamed user shows at once.
 func (l *List) Full(c *lux.Ctx) (any, error) {
 	refs := append([]string{l.CreatorRef}, l.MemberRefs...)
-	todos, err := lux.Cached(c, l, func(ctx context.Context) ([]*Todo, error) {
+	todos, err := lux.Cached(c, "list/todos", []lux.Model{l}, func(ctx context.Context) ([]*Todo, error) {
 		var todos []*Todo
 		err := c.DB().NewSelect().Model(&todos).Where("list_ref = ?", l.Ref).OrderExpr("created_at DESC, ref DESC").Scan(ctx)
 		return todos, err

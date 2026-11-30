@@ -76,14 +76,22 @@ func FindBy[T any, PT interface {
 type epochKey struct{}
 
 // epochHook takes the cache token before every Bun query runs; Record.AfterScanRow stamps it on
-// each scanned row.
-type epochHook struct{ cache *cache.LRU }
+// each scanned row. Outside production it also hands the scanned rows to the reads recorder of
+// a lux.Cached build (see deps.go).
+type epochHook struct {
+	cache *cache.LRU
+	reads bool
+}
 
 func (h epochHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
 	return context.WithValue(ctx, epochKey{}, h.cache.Epoch())
 }
 
-func (epochHook) AfterQuery(context.Context, *bun.QueryEvent) {}
+func (h epochHook) AfterQuery(ctx context.Context, e *bun.QueryEvent) {
+	if h.reads && e.Err == nil && e.Model != nil {
+		recordRows(ctx, e.Model.Value())
+	}
+}
 
 func typed[T any, PT interface {
 	*T
@@ -153,7 +161,11 @@ func (a *App) cachedRow(ctx context.Context, s *schema, ref string) (Model, erro
 	if err != nil {
 		return nil, err
 	}
-	return s.decodeRow(raw, ref, since)
+	obj, err := s.decodeRow(raw, ref, since)
+	if err == nil {
+		recordRead(ctx, obj) // a hit runs no query for epochHook to see
+	}
+	return obj, err
 }
 
 // encodeRow is obj's column values as a JSON array, in field order: how the row cache keeps it.
@@ -211,6 +223,7 @@ func Load[T any, PT interface {
 				if err != nil {
 					return nil, err
 				}
+				recordRead(c.Context(), obj)
 				out[ref] = obj.(PT)
 				continue
 			}
@@ -414,10 +427,10 @@ func (c *Ctx) write(s *schema, ref string, obj Model, op Action, conflict bool, 
 }
 
 // exec runs stmt on s ref in c's transaction and tells every process to drop ref's entries and
-// those of the objects obj's Invalidates names (lux.Invalidator): for Create the new values, for
-// Update and Delete also those of old, the stored row save read. It returns those objects. An
-// Update changing a lux:"immutable" field of old fails. No row affected is 404, or 409 with
-// conflict when the row still exists.
+// those of the objects obj's Invalidates names (lux.Invalidator), and what theirs name in turn
+// (cascade): for Create the new values, for Update and Delete also those of old, the stored row
+// save read. It returns those objects. An Update changing a lux:"immutable" field of old fails.
+// No row affected is 404, or 409 with conflict when the row still exists.
 func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bool, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) ([]change, error) {
 	ctx, tx := c.Context(), c.tx.tx
 	_, inv := obj.(Invalidator)
@@ -452,6 +465,9 @@ func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bo
 			return nil, Conflict(s.name + " was changed by someone else; reload it and try again")
 		}
 		return nil, NotFound(s.name + " not found")
+	}
+	if keys, err = c.App.cascade(ctx, tx, keys); err != nil {
+		return nil, err
 	}
 	if op != Create {
 		if _, err := tx.ExecContext(ctx, "SELECT pg_notify(?, ?)", notifyChannel, s.name+"/"+ref); err != nil {
@@ -507,17 +523,24 @@ func (f *field) differs(old, obj reflect.Value) bool {
 }
 
 // Invalidate drops the cache entries of T ref in every process, after a write done with plain
-// Bun or SQL. Call it for the objects whose cached entries hold the changed rows, e.g. a list
-// after a bulk update of its todos.
+// Bun or SQL, and, when T is an Invalidator, those its Invalidates names, cascading as a write
+// through lux does. Call it for each changed row, or for the objects whose cached entries hold
+// the changed rows, e.g. a list after a bulk update of its todos.
 func Invalidate[T any, PT interface {
 	*T
 	Model
 }](app *App, ref string) error {
-	s := schemaOf[T](app)
-	if _, err := app.db.ExecContext(context.Background(), "SELECT pg_notify(?, ?)", notifyChannel, s.name+"/"+ref); err != nil {
+	ctx := context.Background()
+	keys, err := app.cascade(ctx, app.db, []change{{name: schemaOf[T](app).name, ref: ref}})
+	if err != nil {
 		return err
 	}
-	app.dropCached(s.name, ref)
+	for _, k := range keys {
+		if _, err := app.db.ExecContext(ctx, "SELECT pg_notify(?, ?)", notifyChannel, k.name+"/"+k.ref); err != nil {
+			return err
+		}
+		app.dropCached(k.name, k.ref)
+	}
 	return nil
 }
 
