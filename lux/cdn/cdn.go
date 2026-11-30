@@ -86,6 +86,29 @@ func (s Store) Put(ctx context.Context, data []byte, prefix string) (string, err
 	return strings.TrimRight(s.R2.PublicURL, "/") + "/" + key, nil
 }
 
+// objectKey is a key PutObject accepts: lowercase segments joined by "/", each of [a-z0-9._-]
+// and never "." or "..".
+var objectKey = regexp.MustCompile(`^[a-z0-9_-][a-z0-9._-]*(?:/[a-z0-9_-][a-z0-9._-]*)*$`)
+
+// PutObject stores data of any type under key (<dev/> is prepended in development) and returns
+// its public URL: on R2 when the keys are configured, else the host-relative /uploads/<key>.
+// Unlike Put it does not look at the content: the caller names the key and the content type.
+func (s Store) PutObject(ctx context.Context, key, contentType string, data []byte) (string, error) {
+	if !objectKey.MatchString(key) || strings.Contains(key, "..") {
+		return "", fmt.Errorf("cdn: bad object key %q", key)
+	}
+	if s.Dev {
+		key = "dev/" + key
+	}
+	if !s.r2() {
+		return s.storeLocal(key, data)
+	}
+	if err := s.put(ctx, key, contentType, data); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(s.R2.PublicURL, "/") + "/" + key, nil
+}
+
 // PutURL downloads a user-supplied image URL (fetch.Get) and stores it; a URL already on this
 // store is returned as is.
 func (s Store) PutURL(ctx context.Context, rawURL, prefix string, maxBytes int64) (string, error) {

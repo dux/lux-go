@@ -2,6 +2,7 @@ package cdn
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/png"
 	"os"
@@ -108,5 +109,22 @@ func TestPutLocal(t *testing.T) {
 	}
 	if again, _ := s.PutURL(t.Context(), " "+u+" ", "u-abc", 1024); again != u {
 		t.Fatalf("PutURL of an own URL = %q, want it unchanged", again)
+	}
+}
+
+func TestPutObjectLocal(t *testing.T) {
+	dir := t.TempDir()
+	s := Store{Dir: dir, Dev: true}
+	u, err := s.PutObject(context.Background(), "hash/abc.pdf", "application/pdf", []byte("pdf"))
+	if err != nil || u != "/uploads/dev/hash/abc.pdf" {
+		t.Fatalf("got %q %v", u, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "uploads", "dev", "hash", "abc.pdf")); err != nil || string(b) != "pdf" {
+		t.Fatalf("file %q %v", b, err)
+	}
+	for _, bad := range []string{"", "../x", "hash/../x", "/abs", "hash//x", "Hash/x"} {
+		if _, err := s.PutObject(context.Background(), bad, "x", nil); err == nil {
+			t.Errorf("key %q accepted", bad)
+		}
 	}
 }
