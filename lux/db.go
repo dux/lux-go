@@ -300,8 +300,8 @@ func (c *Ctx) Update(obj Model) error {
 	return err
 }
 
-// Delete removes obj after the Delete policy, runs AfterDelete in the same transaction and
-// invalidates its cache entries in every process.
+// Delete removes obj after the Delete policy, runs BeforeDelete before and AfterDelete after the
+// statement, in the same transaction, and invalidates its cache entries in every process.
 func (c *Ctx) Delete(obj Model) error {
 	s := c.App.schemaFor(obj)
 	if err := Authorize(c, obj, Delete); err != nil {
@@ -313,9 +313,9 @@ func (c *Ctx) Delete(obj Model) error {
 }
 
 // save runs one Create, Update or Delete of obj in lux.Tx, every step on the c bound to it: the
-// stored row of an update read FOR UPDATE (version is the updated_at obj was loaded with), the
-// FieldPolicy, BeforeSave, validation, stmt (see exec), AfterSave or AfterDelete. Any error
-// rolls it all back.
+// stored row of an update read FOR UPDATE (version is the updated_at obj was loaded with), then
+// for a save the FieldPolicy, BeforeSave and validation, for a delete BeforeDelete, then stmt
+// (see exec) and AfterSave or AfterDelete. Any error rolls it all back.
 func (c *Ctx) save(s *schema, obj Model, op Action, version time.Time, stmt func(ctx context.Context, tx bun.Tx) (sql.Result, error)) error {
 	return Tx(c, func(c *Ctx) error {
 		ref := obj.record().Ref
@@ -335,7 +335,18 @@ func (c *Ctx) save(s *schema, obj Model, op Action, version time.Time, stmt func
 				return Conflict(s.name + " was changed by someone else; reload it and try again")
 			}
 		}
-		if op != Delete {
+		rec := obj.record()
+		// restored, not cleared: a hook may save obj again
+		defer func(prev *saving) { rec.saving = prev }(rec.saving)
+		if op == Delete {
+			rec.saving = nil // the delete hooks see no change
+			if h, ok := obj.(BeforeDeleter); ok {
+				if err := h.BeforeDelete(c); err != nil {
+					return err
+				}
+			}
+		} else {
+			rec.saving = &saving{s: s, old: old}
 			if err := s.authorizeFields(c, old, obj); err != nil {
 				return err
 			}
@@ -454,7 +465,7 @@ func (s *schema) checkImmutable(old, obj Model) error {
 	ov, nv := reflect.ValueOf(old).Elem(), reflect.ValueOf(obj).Elem()
 	for i := range s.fields {
 		f := &s.fields[i]
-		if f.immutable && !sameValue(ov.FieldByIndex(f.index), nv.FieldByIndex(f.index)) {
+		if f.immutable && f.differs(ov, nv) {
 			return InvalidField(f.column, "can't be changed")
 		}
 	}
@@ -477,6 +488,16 @@ func sameValue(a, b reflect.Value) bool {
 		return t.Truncate(time.Microsecond).Equal(b.Interface().(time.Time).Truncate(time.Microsecond))
 	}
 	return reflect.DeepEqual(a.Interface(), b.Interface())
+}
+
+// differs: a write of obj sets column f. On update its value is not the stored row old's
+// (sameValue); on create (old is the zero Value) it has one.
+func (f *field) differs(old, obj reflect.Value) bool {
+	v := obj.FieldByIndex(f.index)
+	if !old.IsValid() {
+		return !isEmpty(v)
+	}
+	return !sameValue(old.FieldByIndex(f.index), v)
 }
 
 // Invalidate drops the cache entries of T ref in every process, after a write done with plain

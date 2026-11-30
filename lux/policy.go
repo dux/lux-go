@@ -58,8 +58,7 @@ func (s *schema) authorizeFields(c *Ctx, old, obj Model) error {
 		if f.record || f.readonly {
 			continue
 		}
-		v := nv.FieldByIndex(f.index)
-		if old == nil && isEmpty(v) || old != nil && sameValue(ov.FieldByIndex(f.index), v) {
+		if !f.differs(ov, nv) {
 			continue
 		}
 		err := fp.CanSet(c, f.column)

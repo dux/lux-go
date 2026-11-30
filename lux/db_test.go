@@ -173,6 +173,11 @@ func (n *Note) AfterSave(c *Ctx, op Action) error {
 	return nil
 }
 
+func (n *Note) BeforeDelete(c *Ctx) error {
+	hookStep(c, "before delete")
+	return nil
+}
+
 func (n *Note) AfterDelete(c *Ctx) error {
 	hookStep(c, "after delete")
 	return c.Create(&Audit{NoteRef: n.Ref, Op: "delete"})
@@ -229,7 +234,7 @@ func TestHooksOrder(t *testing.T) {
 	if err := c.Delete(n); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"before create", "validate", "after create", "before update", "validate", "after update", "after delete"}
+	want := []string{"before create", "validate", "after create", "before update", "validate", "after update", "before delete", "after delete"}
 	if got, _ := c.Var["hooks"].([]string); !slices.Equal(got, want) {
 		t.Errorf("hooks = %v, want %v", got, want)
 	}

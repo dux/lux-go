@@ -29,7 +29,8 @@ type Record struct {
 	CreatorRef string    `bun:"creator_ref"`
 	UpdaterRef string    `bun:"updater_ref"`
 
-	epoch uint64 // cache token taken before this object was read; see cache.Epoch
+	epoch  uint64  // cache token taken before this object was read; see cache.Epoch
+	saving *saving // the Create or Update in progress; see Changed
 }
 
 func (r *Record) record() *Record { return r }
@@ -55,26 +56,6 @@ type Model interface {
 // Validator is optional; Create and Update run it after the tag validation.
 type Validator interface {
 	Validate(c *Ctx) error
-}
-
-// BeforeSaver is optional; Create and Update run it after the policy, before validation, inside
-// the write's transaction: the place to normalize fields and fill defaults. op is Create or
-// Update; an error aborts the write.
-type BeforeSaver interface {
-	BeforeSave(c *Ctx, op Action) error
-}
-
-// AfterSaver is optional; Create and Update run it once the row is written, inside the write's
-// transaction: writes done with c join it, and an error rolls everything back. op is Create or
-// Update.
-type AfterSaver interface {
-	AfterSave(c *Ctx, op Action) error
-}
-
-// AfterDeleter is optional; Delete runs it once the row is deleted, inside the write's
-// transaction, like AfterSaver.
-type AfterDeleter interface {
-	AfterDelete(c *Ctx) error
 }
 
 // Index is a composite (or single column) index a model asks for with an Indexes method.

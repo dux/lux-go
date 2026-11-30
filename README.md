@@ -198,8 +198,17 @@ lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through th
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row, and for each object whose `lux.Cached` entry holds those rows.
 `lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access), `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) and the generated show, update and delete also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
 
-Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then `BeforeSave`, validation, the statement and `AfterSave` or `AfterDelete`.
-The hooks are optional model methods; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
+Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then the hooks around the statement.
+The hooks are optional model methods, the flow of lux-fw's db plugin; their `c` is bound to that transaction, so `c.Create` or `c.DB()` inside joins it, and an error rolls everything back.
+
+| Hook | Runs | lux-fw |
+| --- | --- | --- |
+| `BeforeSave(c, op)` | create and update (`op`), before validation: normalize fields, fill defaults | `before :cu` |
+| `Validate(c)` | create and update, after the tag rules | `validate` |
+| `AfterSave(c, op)` | create and update, once the row is written | `after :cu` |
+| `BeforeDelete(c)` | delete, before the row is removed: an error keeps it | `before :d` |
+| `AfterDelete(c)` | delete, once the row is removed | `after :d` |
+| `lux.Changed(m, &m.Field)` | inside the save hooks: the field monitor | `on_change :field` |
 
 ```go
 func (m *Member) BeforeSave(c *lux.Ctx, op lux.Action) error { // op: lux.Create or lux.Update
@@ -208,13 +217,30 @@ func (m *Member) BeforeSave(c *lux.Ctx, op lux.Action) error { // op: lux.Create
 }
 
 func (m *Member) AfterSave(c *lux.Ctx, op lux.Action) error {
-	return c.Create(&EventLog{Kind: "member/" + string(op), ObjectRef: m.Ref})
+	if op == lux.Create {
+		return c.Create(&EventLog{Kind: "member/create", ObjectRef: m.Ref})
+	}
+	if old, ok := lux.Changed(m, &m.RoleSid); ok { // old: the stored role_sid
+		return c.Create(&EventLog{Kind: "member/role", ObjectRef: m.Ref, Note: old + " -> " + m.RoleSid})
+	}
+	return nil
+}
+
+func (m *Member) BeforeDelete(c *lux.Ctx) error {
+	if m.RoleSid == "owner" {
+		return lux.Invalid("the owner can't be removed")
+	}
+	return nil
 }
 
 func (m *Member) AfterDelete(c *lux.Ctx) error {
 	return c.Create(&EventLog{Kind: "member/delete", ObjectRef: m.Ref})
 }
 ```
+
+`lux.Changed(obj, &obj.Field)` returns the field's stored value and whether this write changes it, in `BeforeSave`, `Validate`, `CanSet` and `AfterSave`, so a hook reacts to a change without reading the row again.
+An update compares with the stored row as Postgres stores values (times to the microsecond, an empty slice or map like nil); on create every field with a value is changed and the stored value is the zero value, the rule `CanSet` follows.
+Outside a `c.Create` or `c.Update` of that object, and in the delete hooks, nothing is changed; a pointer that is not a column field of `obj` panics.
 
 `lux.Tx(c, func(c *lux.Ctx) error)` runs everything done with the inner `c` in one transaction; a nested `Tx` is a savepoint.
 Cache entries of the objects written inside drop when the outer transaction ends, committed or not.
