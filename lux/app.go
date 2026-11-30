@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,13 +40,16 @@ type App struct {
 	mux      *http.ServeMux
 	pool     *pgxpool.Pool // LISTEN and DDL; queries go through db
 	db       *bun.DB
-	cache    *cache.Cache
+	rows     *cache.LRU   // lux's row and export cache (RowCache)
+	cache    *cache.Cache // the app cache (Cache)
 	kv       *KV
 	models   []*schema
 	byName   map[string]*schema
 	byType   map[reflect.Type]*schema
 	actions  map[string]*action
 	users    *userSource
+	debug    atomic.Bool // the verbose log (Debug)
+	devRecs  devRecords  // the dev menu's recent requests
 	before   []HandlerFunc
 	groups   map[string]*Group // Group
 	bySub    map[string]*Group // Subdomain claims by name
@@ -115,6 +119,10 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	appCache, err := newAppCache(cfg)
+	if err != nil {
+		return nil, err
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		return nil, err
@@ -125,7 +133,8 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		mux:       http.NewServeMux(),
 		pool:      pool,
 		db:        bun.NewDB(stdlib.OpenDBFromPool(pool), pgdialect.New()),
-		cache:     cache.New(int64(cfg.Cache.MaxMB) << 20),
+		rows:      cache.NewLRU(int64(cfg.Cache.MaxMB) << 20),
+		cache:     appCache,
 		kv:        &KV{pool: pool},
 		byName:    map[string]*schema{},
 		byType:    map[reflect.Type]*schema{},
@@ -134,7 +143,8 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		mailSlots: make(chan struct{}, mailSenders),
 		streams:   newStreamHub(),
 	}
-	a.db = a.db.WithQueryHook(epochHook{a.cache})
+	a.db = a.db.WithQueryHook(epochHook{a.rows}).WithQueryHook(debugHook{a})
+	a.initDebug()
 	return a, nil
 }
 
@@ -142,15 +152,15 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 // lux.Tx.
 func (a *App) DB() *bun.DB { return a.db }
 
-// Close waits for background mail sends, then closes the database; Run does it on shutdown.
+// Close waits for background mail sends, then closes the database and the cache store; Run does
+// it on shutdown.
 func (a *App) Close() {
 	a.endStreams()
 	a.mailWG.Wait()
 	_ = a.db.Close()
 	a.pool.Close()
+	a.closeAppCache()
 }
-
-func (a *App) Cache() *cache.Cache { return a.cache }
 
 // NewCtx is a guest context outside any request, for seeds and jobs; wrap it in AsSystem to skip
 // policies.
@@ -231,17 +241,21 @@ func (a *App) Handler() http.Handler {
 
 type ctxKey struct{}
 
-// serve answers GET /healthcheck, then recovers panics, loads the session, checks CSRF, resolves
-// the current user and logs the request.
+// serve answers GET /healthcheck and, in development, the dev menu's paths, then recovers
+// panics, loads the session, checks CSRF, resolves the current user and logs the request.
 func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthcheck" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")
 		return
 	}
+	if a.devMenu() && a.serveDev(w, r) {
+		return
+	}
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
 	c := &Ctx{App: a, W: sw, Var: map[string]any{"current_user": nil}}
+	a.startDev(c, r)
 	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, c))
 	c.R = r
 	defer func() {
@@ -261,6 +275,9 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			sw.started(http.StatusOK) // the handler wrote nothing: the session still goes out
 		}
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.code(), "ms", time.Since(start).Milliseconds())
+		if c.dbg != nil {
+			a.finishDev(c, r, sw.code(), time.Since(start))
+		}
 	}()
 	c.sess = a.openSession(r)
 	sw.onStart = func() { a.writeSession(w, r, c.sess) }

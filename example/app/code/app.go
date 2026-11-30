@@ -536,7 +536,7 @@ func registerRoutes(app *lux.App) {
 		if !cfg.Dev() {
 			return lux.NotFound("not found")
 		}
-		return c.JSON(http.StatusOK, c.App.Cache().Stats())
+		return c.JSON(http.StatusOK, c.App.RowCache().Stats())
 	})
 }
 

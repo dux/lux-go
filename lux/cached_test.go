@@ -127,7 +127,7 @@ func TestCachedAndInvalidates(t *testing.T) {
 	if n := folderBuilds.Load() - builds; n != 1 {
 		t.Errorf("builds = %d, want 1", n)
 	}
-	if _, ok := app.Cache().Get(key); !ok {
+	if _, ok := app.RowCache().Get(key); !ok {
 		t.Error("folder files are not cached")
 	}
 
@@ -174,11 +174,11 @@ func TestCachedAndInvalidates(t *testing.T) {
 	if got := folderFiles(t, c, &stale); !slices.Contains(got, "e") {
 		t.Errorf("stale folder files = %v, want e", got)
 	}
-	if _, ok := app.Cache().Get(key); ok {
+	if _, ok := app.RowCache().Get(key); ok {
 		t.Error("files built from a folder read before a write were cached")
 	}
 	expect(F.Ref, "e", "b")
-	if _, ok := app.Cache().Get(key); !ok {
+	if _, ok := app.RowCache().Get(key); !ok {
 		t.Error("files of a fresh folder read are not cached")
 	}
 }
@@ -199,7 +199,7 @@ func TestCachedDropInOtherProcess(t *testing.T) {
 	if got := freshFiles(t, c, F.Ref); len(got) != 0 {
 		t.Fatalf("files = %v", got)
 	}
-	if _, ok := reader.Cache().Get(exportKey("folder", F.Ref)); !ok {
+	if _, ok := reader.RowCache().Get(exportKey("folder", F.Ref)); !ok {
 		t.Fatal("reader did not cache the folder files")
 	}
 	waitListening(t, writer.pool)
@@ -226,7 +226,7 @@ func TestLoadBatchesThroughRowCache(t *testing.T) {
 	ann := createUser(t, app, "ann@example.com", "Ann")
 	bob := createUser(t, app, "bob@example.com", "Bob")
 	c := system(app)
-	app.Cache().Clear()
+	app.RowCache().Clear()
 	refs := []string{ann.Ref, bob.Ref, ann.Ref, "", "missing"}
 
 	counter.n.Store(0)

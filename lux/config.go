@@ -33,8 +33,12 @@ type Config struct {
 		StatementTimeout time.Duration `yaml:"statement_timeout"` // sent to Postgres; 0 = none
 	} `yaml:"db"`
 	Cache struct {
-		MaxMB int           `yaml:"max_mb"`
-		TTL   time.Duration `yaml:"ttl"` // export entry TTL
+		MaxMB  int           `yaml:"max_mb"` // lux's row cache, and the memory store
+		TTL    time.Duration `yaml:"ttl"`    // export entry TTL
+		Store  string        `yaml:"store"`  // app cache: memory | dir | redis
+		Dir    string        `yaml:"dir"`    // the dir store's directory
+		Redis  string        `yaml:"redis"`  // the redis store's URL
+		Prefix string        `yaml:"prefix"` // the redis store's key prefix
 	} `yaml:"cache"`
 	Auth struct {
 		Realm        string        `yaml:"realm"` // AuthCog host (https) or base URL, e.g. http://auth.lvh.me:3000
@@ -77,6 +81,9 @@ db:
 cache:
   max_mb: 50
   ttl: 1h
+  store: memory
+  dir: tmp/app-cache
+  redis: redis://localhost:6379/0
 auth:
   realm: auth.authcog.com
   path: /authcog
@@ -235,6 +242,19 @@ func (c *Config) check() error {
 	}
 	if c.Cache.MaxMB < 1 {
 		errs = append(errs, errors.New("config: cache.max_mb must be at least 1"))
+	}
+	switch c.Cache.Store {
+	case "", "memory":
+	case "dir":
+		if c.Cache.Dir == "" {
+			errs = append(errs, errors.New("config: cache.dir is required with cache.store dir"))
+		}
+	case "redis":
+		if c.Cache.Redis == "" || c.Cache.Prefix == "" {
+			errs = append(errs, errors.New("config: cache.redis and cache.prefix (the app's key prefix, e.g. \"myapp:\") are required with cache.store redis"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("config: cache.store must be memory, dir or redis, got %q", c.Cache.Store))
 	}
 	if len(c.Locale.Available) > 0 && !contains(c.Locale.Available, c.Locale.Default) {
 		errs = append(errs, fmt.Errorf("config: locale.default %q must be one of locale.available", c.Locale.Default))

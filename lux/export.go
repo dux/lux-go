@@ -20,13 +20,16 @@ func Cached[V any](c *Ctx, obj Model, build func(ctx context.Context) (V, error)
 	var v V
 	s := c.App.schemaFor(obj)
 	rec := obj.record()
-	raw, err := c.App.cache.FetchSince(exportKey(s.name, rec.Ref), c.App.Config.Cache.TTL, rec.epoch, func() ([]byte, error) {
-		v, err := build(context.WithoutCancel(c.Context()))
+	key, hit := exportKey(s.name, rec.Ref), true
+	raw, err := c.App.rows.FetchSince(key, c.App.Config.Cache.TTL, rec.epoch, func() ([]byte, error) {
+		hit = false
+		v, err := build(fillCtx(context.WithoutCancel(c.Context()), "export"))
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(v)
 	})
+	recordCache(c.Context(), "export", key, hit)
 	if err != nil {
 		return v, err
 	}

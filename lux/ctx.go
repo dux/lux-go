@@ -31,6 +31,7 @@ type Ctx struct {
 	locale     string         // from the URL prefix or the session; "" = Config.Locale.Default
 	apiResults map[string]any // the api template func's results by action and params
 	group      *Group         // the group claiming the request host (App.hostGroup)
+	dbg        *debugLog      // the request's views and SQL while the verbose log is on
 }
 
 // setUser makes u the request's user, also as Var["current_user"].

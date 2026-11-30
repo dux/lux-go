@@ -16,10 +16,12 @@ import (
 	"github.com/yuin/goldmark/extension"
 )
 
-// view is one parsed template file; md views run through goldmark after executing.
+// view is one parsed template file; md views run through goldmark after executing. dbg is the
+// request's verbose log in development, where every render parses its views anew.
 type view struct {
-	t  *template.Template
-	md bool
+	t   *template.Template
+	md  bool
+	dbg *debugLog
 }
 
 var viewName = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+$`)
@@ -27,13 +29,13 @@ var viewName = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+$`)
 var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
 // view finds and parses views/<name>.{html,haml,md}; production only looks it up in the views
-// loadFiles parsed.
-func (a *App) view(name string) (*view, error) {
+// loadFiles parsed. dbg (nil when off) gets the renders of the view and of its partials.
+func (a *App) view(name string, dbg *debugLog) (*view, error) {
 	if !viewName.MatchString(name) {
 		return nil, fmt.Errorf("lux: view %q must be <dir>/<name> with no extension, e.g. \"main/about\"", name)
 	}
 	if a.Config.Dev() {
-		return a.parseView(name)
+		return a.parseView(name, dbg)
 	}
 	if err := a.loadFiles(); err != nil {
 		return nil, err
@@ -86,7 +88,7 @@ func (a *App) loadViews() error {
 	}
 	a.views = make(map[string]*view, len(names))
 	for name := range names {
-		v, err := a.parseView(name)
+		v, err := a.parseView(name, nil)
 		if err != nil {
 			return err
 		}
@@ -97,8 +99,8 @@ func (a *App) loadViews() error {
 
 // layout is the view layouts/<name>, which may not be markdown: goldmark's safe mode would strip
 // the {{.Content}} HTML.
-func (a *App) layout(name string) (*view, error) {
-	v, err := a.view("layouts/" + name)
+func (a *App) layout(name string, dbg *debugLog) (*view, error) {
+	v, err := a.view("layouts/"+name, dbg)
 	if err == nil && v.md {
 		return nil, fmt.Errorf("lux: layout %s must be .html or .haml, not .md", name)
 	}
@@ -106,8 +108,8 @@ func (a *App) layout(name string) (*view, error) {
 }
 
 // parseView parses dir/name.<ext> for the one extension that exists, with the built-in and
-// App.Funcs template funcs.
-func (a *App) parseView(name string) (*view, error) {
+// App.Funcs template funcs; its partials report to dbg too.
+func (a *App) parseView(name string, dbg *debugLog) (*view, error) {
 	var paths, found []string
 	for _, ext := range []string{"html", "haml", "md"} {
 		path := filepath.Join(a.Config.Views, name+"."+ext)
@@ -134,18 +136,21 @@ func (a *App) parseView(name string) (*view, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	funcs := template.FuncMap{"partial": a.partial, "pjaxLayout": pjaxLayout, "cspNonce": cspNonce, "api": a.apiCall}
+	funcs := template.FuncMap{"partial": a.partial(dbg), "pjaxLayout": pjaxLayout, "cspNonce": cspNonce, "api": a.apiCall}
 	maps.Copy(funcs, a.funcs)
 	t, err := template.New(path).Funcs(funcs).Parse(src)
 	if err != nil {
 		return nil, err
 	}
-	return &view{t: t, md: strings.HasSuffix(path, ".md")}, nil
+	return &view{t: t, md: strings.HasSuffix(path, ".md"), dbg: dbg}, nil
 }
 
 // exec runs the view with data; a markdown view then goes through goldmark in safe mode, which
 // drops raw HTML (template values are already escaped by html/template).
 func (v *view) exec(data any) (string, error) {
+	if v.dbg != nil {
+		defer v.dbg.view(v.t.Name())()
+	}
 	var out bytes.Buffer
 	if err := v.t.Execute(&out, data); err != nil {
 		return "", err

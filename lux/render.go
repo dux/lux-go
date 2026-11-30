@@ -20,14 +20,16 @@ func (a *App) Funcs(funcs template.FuncMap) {
 }
 
 // partial is the "partial" template func: {{partial "shared/card" .}} renders views/shared/card
-// with the given data.
-func (a *App) partial(name string, data any) (template.HTML, error) {
-	v, err := a.view(name)
-	if err != nil {
-		return "", err
+// with the given data, reporting to dbg (nil when the verbose log is off).
+func (a *App) partial(dbg *debugLog) func(name string, data any) (template.HTML, error) {
+	return func(name string, data any) (template.HTML, error) {
+		v, err := a.view(name, dbg)
+		if err != nil {
+			return "", err
+		}
+		out, err := v.exec(data)
+		return template.HTML(out), err
 	}
-	out, err := v.exec(data)
-	return template.HTML(out), err
 }
 
 // Render answers 200 with views/<name>.{html,haml,md} inside views/layouts/<first segment of
@@ -40,12 +42,20 @@ func (c *Ctx) Render(name string) error {
 // RenderIn answers 200 with views/<name> inside views/layouts/<layout>, or alone when layout is
 // "". Everything renders into a buffer first, so an error is a clean 500, never half a page.
 func (c *Ctx) RenderIn(layout, name string) error {
+	return c.RenderStatus(http.StatusOK, layout, name)
+}
+
+// RenderStatus is RenderIn with another status, for a login wall's 403 or an app's error pages.
+func (c *Ctx) RenderStatus(status int, layout, name string) error {
 	out, err := c.RenderString(layout, name)
 	if err != nil {
 		return err
 	}
+	if c.dbg != nil && c.dbg.id != "" {
+		out = devInject(c, out)
+	}
 	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
-	c.W.WriteHeader(http.StatusOK)
+	c.W.WriteHeader(status)
 	_, err = io.WriteString(c.W, out)
 	return err
 }
@@ -54,13 +64,13 @@ func (c *Ctx) RenderIn(layout, name string) error {
 // HTML, for mail bodies and other output that is not the response; it works on App.NewCtx
 // contexts. Views get c as data, the layout also the page as .Content.
 func (c *Ctx) RenderString(layout, name string) (string, error) {
-	page, err := c.App.view(name)
+	page, err := c.App.view(name, c.dbg)
 	if err != nil {
 		return "", err
 	}
 	var lv *view
 	if layout != "" {
-		if lv, err = c.App.layout(layout); err != nil {
+		if lv, err = c.App.layout(layout, c.dbg); err != nil {
 			return "", err
 		}
 	}

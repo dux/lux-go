@@ -32,7 +32,7 @@ func TestTxRollbackLeavesNoRowsAndNoCache(t *testing.T) {
 	if _, err := Find[Project](as(app, ann), p.Ref); !errors.As(err, &e) || e.Status != http.StatusNotFound {
 		t.Errorf("rolled back project: err = %v", err)
 	}
-	if _, ok := app.Cache().Get(rowKey("project", p.Ref)); ok {
+	if _, ok := app.RowCache().Get(rowKey("project", p.Ref)); ok {
 		t.Error("a rolled back row is cached")
 	}
 }

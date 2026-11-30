@@ -50,6 +50,7 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 | `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
 | `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
+| `profile` | profiles one request in development, see [Profile](#profile) |
 | `help` | lists the commands, each as `bin/app <command>`; a bare `bin/app` does the same |
 
 An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
@@ -116,8 +117,12 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 | `db.migrate` | `true` |
 | `db.max_conns` | `10` |
 | `db.statement_timeout` | `30s`; `0` = none |
-| `cache.max_mb` | `50`, at least `1` |
-| `cache.ttl` | `1h` |
+| `cache.max_mb` | `50`, at least `1`; the row cache, and the `memory` store |
+| `cache.ttl` | `1h`; row and export entries |
+| `cache.store` | `memory`; the app cache store: `memory`, `dir` or `redis` (see [Cache](#cache)) |
+| `cache.dir` | `tmp/app-cache`; the `dir` store's directory |
+| `cache.redis` | `redis://localhost:6379/0`; the `redis` store's server |
+| `cache.prefix` | required with `redis`: the app's key prefix (e.g. `myapp:`), which `Clear` removes |
 | `auth.realm` | `auth.authcog.com`; a host (https) or a base URL such as `http://auth.lvh.me:3000` |
 | `auth.path` | `/authcog`; `~` = no sign-in route, for an app that is its own identity provider |
 | `auth.hosts` | hostname of `host` and its subdomains |
@@ -274,6 +279,47 @@ if n > 5 {
 	return lux.Forbidden("too many attempts, try again later")
 }
 ```
+
+## Cache
+
+`app.Cache()` is the app's cache: Go values stored as JSON in the store `cache.store` names.
+The values are read and written with the generic funcs of `lux/cache` (Go has no generic methods); `Delete` and `Clear` are methods.
+
+```go
+// compute on a miss, cache for 10 minutes
+n, err := cache.Fetch(ctx, app.Cache(), "stats/users", 10*time.Minute, func() (int, error) {
+	return c.DB().NewSelect().Model((*User)(nil)).Count(ctx)
+})
+
+// many keys, the missing ones computed in one call: fix an N+1 with one query
+names, err := cache.FetchMulti(ctx, app.Cache(), keys, time.Hour, func(missing []string) (map[string]string, error) {
+	return loadNames(ctx, missing) // a key left out is neither cached nor returned
+})
+
+v, ok, err := cache.Get[Plan](ctx, app.Cache(), "plan/"+ref)
+byKey, err := cache.GetMulti[Plan](ctx, app.Cache(), keys) // only the keys found
+err = cache.Set(ctx, app.Cache(), "plan/"+ref, plan, time.Hour)
+err = cache.SetMulti(ctx, app.Cache(), map[string]Plan{...}, time.Hour)
+err = app.Cache().Delete(ctx, "plan/"+ref)
+err = app.Cache().Clear(ctx)
+```
+
+* A key is a hit when it exists, whatever its value: a cached `nil`, `false`, `0`, `""` or empty slice comes back as such and is never recomputed, so "nothing found" can be cached too (return `nil` from `fn`). An `fn` error is returned and nothing is cached.
+* `ttl <= 0` stores without expiry; `Set` replaces a key's value and expiry.
+* Every read decodes a fresh value, so callers may change what they get. Cache concrete types that round-trip through JSON: no funcs, channels or unexported fields, and no `any` holding numbers (they come back as `float64`).
+* `Get` and `GetMulti` return an error for a stored value that does not decode into the type asked for; `Fetch` and `FetchMulti` treat it as missing and replace it (a type changed by a deploy).
+* `Fetch` runs `fn` once for concurrent callers of one key in a process, and they share its result; when the caller whose `fn` ran was cancelled, the others run `fn` themselves. `FetchMulti` calls `fn` once per call with the missing keys, each once, in the order given.
+* The cache is an optimisation for `Fetch` and `FetchMulti`: a store error is logged and the value is computed and returned anyway. `Get`, `GetMulti`, `Set`, `SetMulti`, `Delete` and `Clear` return store errors.
+* A `Fetch` can store a value computed before a concurrent `Delete` of its key; give entries a ttl, or cache model data with `lux.Cached`, which guards against that.
+
+| `cache.store` | Store | for |
+| --- | --- | --- |
+| `memory` (default) | `cache.NewMemory(maxBytes)`: an LRU of `cache.max_mb` in the process | the fastest; each process has its own, so a `Delete` reaches only the process that runs it |
+| `dir` | `cache.NewDir(dir)`: one file per key under `cache.dir` (named by the key's SHA-256, written to a temp file and renamed into place), expired files removed when read and by an hourly sweep | survives restarts, shared by the processes of one machine |
+| `redis` | `cache.NewRedis(url, prefix)`: every key under `cache.prefix`; `Clear` removes only those (SCAN and UNLINK) | shared by every process and machine; the app does not start when the server does not answer |
+
+Every store implements the `cache.Store` interface (`Get`, `GetMulti`, `Set`, `SetMulti`, `Delete`, `Clear` on bytes), whose rules `cachetest.Store(t, newStore)` checks; an app's own store passes the same tests and goes into `cache.New(store)`.
+`app.RowCache()` is lux's own in-memory row and export cache (`lux.Cached`, `lux.Load`), invalidated in every process; apps read its `Stats()`.
 
 ## Policies
 
@@ -487,6 +533,7 @@ The exceptions log records `c.IP()`.
 
 `c.Render("<layout>/<path>")` answers 200 with `views/<layout>/<path>.{html,haml,md}` inside the layout `views/layouts/<layout>.{html,haml}`.
 `c.RenderIn(layout, name)` renders any view `<dir>/<name>` inside `views/layouts/<layout>`, or alone when `layout` is `""` (dialogs, XHR fragments).
+`c.RenderStatus(status, layout, name)` is the same with another status (a login wall's 403, an app's error pages).
 `c.RenderString(layout, name)` returns the HTML instead of answering, for mail bodies; it also works on `app.NewCtx(ctx)`.
 Names have no extension; two files for one name (`about.html` and `about.md`) are an error.
 Templates are `html/template` with `c` as their data; the layout also gets the rendered page as `{{.Content}}`.
@@ -536,6 +583,88 @@ Output has no whitespace between lines; a line after text (not a tag) gets one s
 Development re-reads views on every render.
 Production parses every view under `views` once, when `Run` starts (a view that fails to parse stops the boot), and never reads the dir again, so files replaced under a running process are not mixed in; code outside `Run` (a job, a CLI command) loads them on its first render.
 Rendering goes into a buffer first, so a template error is a clean 500, never half a page.
+
+## Verbose log
+
+With the verbose log on, every request's `request` line is followed by the views it rendered and the SQL it ran, in order:
+
+```
+INFO request method=GET path=/spaces/k3x9 status=200 ms=41
+  sql      3.1ms  SELECT "s"."ref", ... FROM "spaces" AS "s" WHERE (ref = 'k3x9')  -- app/code/view_page.go:88
+  view     6.0ms  app/views/main/spaces/ref/boards.haml
+  view     1.2ms  app/views/shared/board_card.haml x4
+  view     2.0ms  app/views/layouts/main.haml
+```
+
+A view line is the template file and its render time (its partials included), and repeated renders of one view in a row fold into one line (`x4`).
+A SQL line is the query with its values, its time and the app line that ran it (a query lux runs on its own names the lux line); queries over 2000 bytes are cut.
+The lines of a request are written in one block after its `request` line, to the `log` package's output, which follows `slog.SetDefault`.
+SQL outside a request (a seed, a job) is written as it runs.
+
+It is off in production.
+In development and tests env `LUX_DEBUG=1` (e.g. in `.env`) turns it on at start and `app.SetDebug(on)` switches it for the running process; in development the dev menu and `POST /lux/dev/debug?on=1|0` (without `on` it flips) do too, and `GET /lux/dev/debug` answers `{"ok":true,"data":{"on":...}}`.
+
+```sh
+curl -X POST 'http://localhost:3000/lux/dev/debug?on=1'
+```
+
+## Dev menu
+
+In development (`LUX_ENV=development`, not tests) every page lux renders with a layout (`c.Render`, `c.RenderIn`, `c.RenderStatus`) loads `/lux/dev.js` before `</body>`, with the request id and the CSP nonce.
+Cmd/ctrl + right click anywhere opens the menu (a plain right click keeps the browser's; on macOS ctrl + click opens it too); Escape or a click outside closes it.
+It is plain JS in a shadow DOM, so it works with any front end and the app's CSS never reaches it; a static page (no layout render) adds `<script src="/lux/dev.js" defer></script>` itself.
+
+* Verbose log: the on/off switch of the [verbose log](#verbose-log).
+* Templates in use: the views, partials and layout of the page with their render times, and the request's status, time and SQL count; then up to 3 later HTML responses for other URLs (an open dialog, a fragment). A click opens the file in VS Code (`vscode://file/...`), `copy` copies its `./` path.
+  Under the views, the request's cache reads and its 5 SQL shapes with the most time, labelled as in [Profile](#profile); a click opens the app line that ran the shape. `report` copies the request's profile as Markdown, `cmd` the `bin/app profile` line that runs it again as the same user.
+* Login as: the users, recently updated first, searched by email or name (when the user model has a `name` column); a click reloads the page with `?uref=<email>` (see Auth), `log out` clears the session.
+
+Every development response carries its request id in `X-Lux-Dev`; the menu reads the page's from its script tag and later ones from the `fetch` and `XMLHttpRequest` responses it watches, so it follows fez pjax navigations.
+lux keeps the last 200 requests that rendered a view or ran SQL in memory.
+The menu's endpoints answer only loopback requests (a dev proxy such as dboss passes), ahead of the session, the CSRF check and `app.Before` (like `/healthcheck`), so a login wall never blocks them:
+
+| path | answers |
+| --- | --- |
+| `GET /lux/dev.js` | the menu |
+| `GET`, `POST /lux/dev/debug` | the verbose log switch |
+| `GET /lux/dev/requests/<id>` | `{root, request: {method, path, status, ms, user, views: [{file, ms, count}], sql, sql_ms, groups, cache}}` (`groups` and `cache` as `bin/app profile --json`); `root` is the working dir the view and app files are relative to; `?format=text` or `?format=md` answers the profile report instead |
+| `GET /lux/dev/users?q=` | up to 20 `{ref, email, name}` |
+| `GET /lux/dev/logout?to=<path>` | clears the session and redirects to `to` (a local path, else `/`) |
+
+## Profile
+
+`bin/app profile [METHOD] PATH [JSON body] [--as EMAIL] [--explain] [--json]` runs one request inside the app, in development only, and reports the SQL it ran, its cache reads and the views it rendered.
+It goes through the whole app like a browser request from loopback (`--as` is the dev Bearer impersonation, `PATH` may be a full URL for another host).
+A GET or HEAD runs twice and the report is the second run, on the cache the first one filled: the SQL a warm server sends, with the cold run's totals next to it.
+Any other method runs once, since it writes.
+
+```sh
+bin/app profile /spaces/k3x9 --as ana@example.com --explain
+bin/app profile POST /api/task/list '{"board_ref":"x"}' --as ana@example.com --json
+```
+
+```
+GET /  200  3.9ms  as rejotl@gmail.com
+sql 17 queries 1.4ms in 8 shapes  (cold run: 32 queries 62.5ms, 15 cache misses)
+cache row 23 hit 0 miss, export 2 hit 0 miss
+
+SQL by total time
+  n+1            10x     0.4ms  SELECT "user_ref" FROM "permissions" WHERE (parent_model = ? AND parent_ref = ? ...)  -- app/code/model_permission.go:303
+                  1x     0.2ms  SELECT "parent_model", "parent_ref" FROM favorites WHERE (creator_ref = ?) ...  -- app/code/view_window.go:57
+```
+
+The queries are grouped by shape (every literal value as `?`, lists folded to `(?...)`), the most time first, each with the app line that ran it and these labels:
+
+| label | meaning | fix |
+| --- | --- | --- |
+| `n+1` | 3 or more runs of the shape from one app line | one query for all of them: `lux.Load`, `cache.FetchMulti` |
+| `dup` | the same query, values included, ran more than once | keep the first result for the request |
+| `by-ref` | one row by `ref` outside the row cache | `lux.Load`, which reads the row cache (one ref or many) |
+| `miss` | every run loads a miss of the row or export cache | on a warm run, a key that keeps missing: its invalidation or ttl |
+
+The cache line counts the reads of the row cache (`row`: `lux.Load` and the session user), the export cache (`export`: `lux.Cached`) and the app cache (`app`: `app.Cache()`), and the report lists the first missed keys of each.
+`--explain` runs `EXPLAIN (ANALYZE, BUFFERS)` on the first query of each SELECT shape, in a transaction it rolls back, and adds Postgres' execution time, shown when it is 1ms or more, and the issues it finds: a sequential scan reading 1000 rows or more, a row estimate off by 10 times or more, a plan node run 1000 times or more (an N+1 inside the query), a sort on disk.
+`--json` prints the report as JSON; the dev menu's `report` copies it as Markdown with the full query of every labelled shape.
 
 ## Locale
 
@@ -617,7 +746,7 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
 | `lux/cdn` | `Store{R2, Dir, Dev, Prefix, Resizer}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutObject` stores any file (not only images) under a key you name, same destinations; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the image proxy `Resizer` (`<Resizer>/w<width>?<url>`) so a foreign host never sees the viewer, or to `u` without one |
 | `lux/asset` | for a public dir with a front-end build: `URL(dir, name, dev)` is `/assets/<hashed>` from `<dir>/manifest.json` (read once in production, again on change in development), else `/assets/<name>?v=<mtime>`; `Hashed` the manifest entry, `Tag` the `<script>` or stylesheet `<link>`, `FaviconTags(dir, dev)` the favicon links versioned by the svg's hash; `Serve(w, r, dir)` answers a GET or HEAD for a regular file under `dir` and reports whether it did, for an app that serves its public dir from `app.Before` ahead of its routes: `/assets/<name>.<8 hex>.<ext>` is cached for a year as immutable, any other file drops the `Cache-Control` set before the call |
-| `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |
+| `lux/cache` | `Cache` and its stores (see [Cache](#cache)); `LRU`, the byte-bounded in-memory cache under the row cache and the `memory` store; `NewTTL[V](ttl)`, a small map of decoded values that expire |
 | `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |
 | `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`), `Int` (the leading integer, Ruby's `to_i`), `SplitList` (entries split on commas and whitespace, no blanks or duplicates), `NormalizeEmail` (lowercased, no whitespace), `PlainEmail` (one bare ASCII address, no display name, comment or quoting) |
 | `lux/link` | hosts: `BareHost` (no port, lowercased), `InDomains(host, domains)` (one of them or a subdomain), `SplitHost` (subdomain, registrable domain), `HostPort(host, port)`, `Port(url)`; `SafePath(v)` (a same-site path to redirect to, else `""`); `EscapeForm` (Rack's `escape`, space `+`), `EscapeURIComponent` (space `%20`); `WithQuery(base, pairs...)` (the non-blank `[2]string` pairs appended form-escaped); `FirstValues(url.Values)` |

@@ -69,7 +69,7 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 			c.App.dropCached(ch.name, ch.ref)
 		}
 		if committed {
-			epoch := c.App.cache.Epoch()
+			epoch := c.App.rows.Epoch()
 			for _, ch := range *changes {
 				if ch.obj != nil {
 					ch.obj.record().epoch = epoch
@@ -96,6 +96,6 @@ func (c *Ctx) changed(name, ref string, obj Model) {
 	}
 	c.App.dropCached(name, ref)
 	if obj != nil {
-		obj.record().epoch = c.App.cache.Epoch()
+		obj.record().epoch = c.App.rows.Epoch()
 	}
 }

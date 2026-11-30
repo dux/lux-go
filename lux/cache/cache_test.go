@@ -1,199 +1,266 @@
-package cache
+package cache_test
 
 import (
+	"context"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dux/lux-go/lux/cache"
 )
 
-// cost of a 1-char key with an n-byte value
-func cost(n int) int64 { return int64(1+n) + entryOverhead }
+func newCache() *cache.Cache { return cache.New(cache.NewMemory(1 << 20)) }
 
-func TestEvictsLeastRecentlyUsedByBytes(t *testing.T) {
-	c := New(3 * cost(10))
-	c.Set("a", make([]byte, 10), 0)
-	c.Set("b", make([]byte, 10), 0)
-	c.Set("c", make([]byte, 10), 0)
-	c.Get("a") // b is now the oldest
-	c.Set("d", make([]byte, 10), 0)
-
-	for _, tc := range []struct {
-		key  string
-		want bool
-	}{{"a", true}, {"b", false}, {"c", true}, {"d", true}} {
-		if _, ok := c.Get(tc.key); ok != tc.want {
-			t.Errorf("Get(%q) present = %v, want %v", tc.key, ok, tc.want)
+// fetchTwice fetches key twice with fn returning v, and reports how often fn ran and what came back.
+func fetchTwice[T any](t *testing.T, c *cache.Cache, key string, v T) (runs int, got T) {
+	t.Helper()
+	for range 2 {
+		var err error
+		got, err = cache.Fetch(context.Background(), c, key, time.Minute, func() (T, error) {
+			runs++
+			return v, nil
+		})
+		if err != nil {
+			t.Fatalf("Fetch %s: %v", key, err)
 		}
 	}
-	if s := c.Stats(); s.Bytes != 3*cost(10) || s.Items != 3 {
-		t.Errorf("stats = %+v", s)
-	}
+	return runs, got
+}
 
-	// one big entry pushes out several small ones
-	c.Set("e", make([]byte, 10+int(cost(10))), 0)
-	if s := c.Stats(); s.Items != 2 || s.Bytes > s.MaxBytes {
-		t.Errorf("after big set stats = %+v", s)
+func TestFetchCachesEmptyValues(t *testing.T) {
+	c := newCache()
+	type user struct{ Name string }
+	checks := []struct {
+		name string
+		run  func() (int, bool)
+	}{
+		{"nil pointer", func() (int, bool) { n, got := fetchTwice[*user](t, c, "nil", nil); return n, got == nil }},
+		{"false", func() (int, bool) { n, got := fetchTwice(t, c, "false", false); return n, !got }},
+		{"zero", func() (int, bool) { n, got := fetchTwice(t, c, "zero", 0); return n, got == 0 }},
+		{"empty string", func() (int, bool) { n, got := fetchTwice(t, c, "empty", ""); return n, got == "" }},
+		{"empty slice", func() (int, bool) {
+			n, got := fetchTwice(t, c, "slice", []string{})
+			return n, got != nil && len(got) == 0
+		}},
+		{"nil slice", func() (int, bool) { n, got := fetchTwice[[]string](t, c, "nilslice", nil); return n, got == nil }},
+		{"struct", func() (int, bool) { n, got := fetchTwice(t, c, "struct", user{"Ana"}); return n, got.Name == "Ana" }},
+	}
+	for _, ch := range checks {
+		if runs, ok := ch.run(); runs != 1 || !ok {
+			t.Errorf("%s: fn ran %d times, value ok %v", ch.name, runs, ok)
+		}
+	}
+	if v, ok, err := cache.Get[bool](context.Background(), c, "false"); !ok || v || err != nil {
+		t.Errorf("Get cached false = %v %v %v, want a hit", v, ok, err)
 	}
 }
 
-func TestOversizeEntryNotStored(t *testing.T) {
-	c := New(cost(10))
-	c.Set("a", make([]byte, 10), 0)
-	c.Set("b", make([]byte, 11), 0)
-	if _, ok := c.Get("b"); ok {
-		t.Error("oversize entry stored")
+func TestFetchDoesNotCacheErrors(t *testing.T) {
+	ctx := context.Background()
+	c := newCache()
+	boom := errors.New("boom")
+	if _, err := cache.Fetch(ctx, c, "k", time.Minute, func() (int, error) { return 1, boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
 	}
-	if _, ok := c.Get("a"); !ok {
-		t.Error("oversize entry evicted existing entries")
+	if _, ok, _ := cache.Get[int](ctx, c, "k"); ok {
+		t.Fatal("a failed fetch was cached")
 	}
-	// replacing a key with an oversize value drops the old value
-	c.Set("a", make([]byte, 11), 0)
-	if _, ok := c.Get("a"); ok {
-		t.Error("stale value kept after oversize replace")
+	if v, err := cache.Fetch(ctx, c, "k", time.Minute, func() (int, error) { return 2, nil }); v != 2 || err != nil {
+		t.Fatalf("retry = %v %v", v, err)
 	}
 }
 
-func TestTTLExpiry(t *testing.T) {
-	c := New(1 << 20)
-	c.Set("short", []byte("x"), 20*time.Millisecond)
-	c.Set("forever", []byte("y"), 0)
-	if _, ok := c.Get("short"); !ok {
-		t.Fatal("entry missing before expiry")
+func TestReadsAreCopies(t *testing.T) {
+	ctx := context.Background()
+	c := newCache()
+	if err := cache.Set(ctx, c, "list", []string{"a", "b"}, time.Minute); err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(30 * time.Millisecond)
-	if _, ok := c.Get("short"); ok {
-		t.Error("expired entry returned")
+	got, _, _ := cache.Get[[]string](ctx, c, "list")
+	got[0] = "changed"
+	if again, _, _ := cache.Get[[]string](ctx, c, "list"); again[0] != "a" {
+		t.Errorf("a caller's change reached the cache: %v", again)
 	}
-	if _, ok := c.Get("forever"); !ok {
-		t.Error("no-ttl entry expired")
+}
+
+func TestTypeMismatch(t *testing.T) {
+	ctx := context.Background()
+	c := newCache()
+	if err := cache.Set(ctx, c, "k", "text", time.Minute); err != nil {
+		t.Fatal(err)
 	}
-	if s := c.Stats(); s.Items != 1 || s.Bytes != int64(len("forever")+1)+entryOverhead {
-		t.Errorf("expired entry not removed: %+v", s)
+	if _, ok, err := cache.Get[int](ctx, c, "k"); ok || err == nil || !strings.Contains(err.Error(), `"k"`) {
+		t.Errorf("Get as another type = %v %v, want a decode error naming the key", ok, err)
+	}
+	if _, err := cache.GetMulti[int](ctx, c, []string{"k"}); err == nil {
+		t.Error("GetMulti as another type is no error")
+	}
+	// a type changed by a deploy: Fetch replaces the old value
+	if v, err := cache.Fetch(ctx, c, "k", time.Minute, func() (int, error) { return 7, nil }); v != 7 || err != nil {
+		t.Errorf("Fetch over another type = %v %v", v, err)
+	}
+	if v, ok, err := cache.Get[int](ctx, c, "k"); v != 7 || !ok || err != nil {
+		t.Errorf("after Fetch = %v %v %v", v, ok, err)
+	}
+}
+
+func TestEncodeError(t *testing.T) {
+	ctx := context.Background()
+	c := newCache()
+	if err := cache.Set(ctx, c, "fn", func() {}, time.Minute); err == nil {
+		t.Error("Set of a func is no error")
+	}
+	if err := cache.SetMulti(ctx, c, map[string]any{"ok": 1, "bad": make(chan int)}, time.Minute); err == nil {
+		t.Error("SetMulti with a chan is no error")
+	}
+	if _, ok, _ := cache.Get[int](ctx, c, "ok"); ok {
+		t.Error("SetMulti stored part of a failed batch")
+	}
+	if _, err := cache.Fetch(ctx, c, "ch", time.Minute, func() (chan int, error) { return make(chan int), nil }); err == nil {
+		t.Error("Fetch of a chan is no error")
 	}
 }
 
 func TestFetchRunsOnceForConcurrentCallers(t *testing.T) {
-	c := New(1 << 20)
-	var calls atomic.Int32
+	c := newCache()
+	var runs atomic.Int32
 	release := make(chan struct{})
 	var wg sync.WaitGroup
-	results := make([]string, 50)
+	results := make([]int, 20)
 	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			val, err := c.Fetch("k", 0, func() ([]byte, error) {
-				calls.Add(1)
+		wg.Go(func() {
+			v, err := cache.Fetch(context.Background(), c, "k", time.Minute, func() (int, error) {
+				runs.Add(1)
 				<-release
-				return []byte("v"), nil
+				return 42, nil
 			})
 			if err != nil {
 				t.Error(err)
 			}
-			results[i] = string(val)
-		}()
+			results[i] = v
+		})
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	close(release)
 	wg.Wait()
-	if n := calls.Load(); n != 1 {
-		t.Errorf("fn ran %d times, want 1", n)
+	if runs.Load() != 1 || slices.ContainsFunc(results, func(v int) bool { return v != 42 }) {
+		t.Errorf("fn ran %d times, results %v", runs.Load(), results)
 	}
-	for i, r := range results {
-		if r != "v" {
-			t.Fatalf("result %d = %q", i, r)
+}
+
+func TestFetchCancelledLeader(t *testing.T) {
+	c := newCache()
+	leaderCtx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := cache.Fetch(leaderCtx, c, "k", time.Minute, func() (int, error) {
+			close(started)
+			<-leaderCtx.Done()
+			return 0, leaderCtx.Err()
+		})
+		leaderErr <- err
+	}()
+	<-started
+	follower := make(chan int, 1)
+	go func() {
+		v, err := cache.Fetch(context.Background(), c, "k", time.Minute, func() (int, error) { return 42, nil })
+		if err != nil {
+			t.Error(err)
 		}
+		follower <- v
+	}()
+	time.Sleep(50 * time.Millisecond) // the follower joins the leader's run
+	cancel()
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+		t.Errorf("leader err = %v", err)
+	}
+	if v := <-follower; v != 42 {
+		t.Errorf("follower got %v, want its own run's 42", v)
 	}
 }
 
-func TestFetchErrorNotCached(t *testing.T) {
-	c := New(1 << 20)
+func TestFetchMulti(t *testing.T) {
+	ctx := context.Background()
+	c := newCache()
+	if err := cache.SetMulti(ctx, c, map[string]*int{"a": new(1), "gone": nil}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var asked [][]string
+	fn := func(missing []string) (map[string]*int, error) {
+		asked = append(asked, missing)
+		return map[string]*int{"b": new(2), "none": nil, "extra": new(9)}, nil // "skip" left out
+	}
+	keys := []string{"a", "b", "gone", "b", "none", "skip"}
+	got, err := cache.FetchMulti(ctx, c, keys, time.Minute, fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || !slices.Equal(asked[0], []string{"b", "none", "skip"}) {
+		t.Errorf("fn asked %q, want the missing keys once, in order", asked)
+	}
+	if len(got) != 4 || *got["a"] != 1 || *got["b"] != 2 || got["gone"] != nil || got["none"] != nil {
+		t.Errorf("got %v", got)
+	}
+	if _, ok := got["skip"]; ok {
+		t.Error("a key fn left out is returned")
+	}
+	if _, ok, _ := cache.Get[*int](ctx, c, "extra"); ok {
+		t.Error("a key fn was not asked for is cached")
+	}
+	again, err := cache.FetchMulti(ctx, c, keys, time.Minute, fn)
+	if err != nil || len(asked) != 2 || !slices.Equal(asked[1], []string{"skip"}) || len(again) != 4 {
+		t.Errorf("second call asked %q, got %v %v: cached nils must not be asked again", asked, again, err)
+	}
+
 	boom := errors.New("boom")
-	if _, err := c.Fetch("k", 0, func() ([]byte, error) { return nil, boom }); !errors.Is(err, boom) {
-		t.Fatalf("err = %v", err)
+	if _, err := cache.FetchMulti(ctx, c, []string{"x"}, time.Minute, func([]string) (map[string]*int, error) { return nil, boom }); !errors.Is(err, boom) {
+		t.Errorf("fn error = %v", err)
 	}
-	val, err := c.Fetch("k", 0, func() ([]byte, error) { return []byte("ok"), nil })
-	if err != nil || string(val) != "ok" {
-		t.Fatalf("second fetch = %q, %v", val, err)
-	}
-}
-
-func TestStatsCounts(t *testing.T) {
-	c := New(1 << 20)
-	c.Get("a")
-	c.Set("a", []byte("1"), 0)
-	c.Get("a")
-	c.Get("a")
-	c.Delete("a")
-	c.Get("a")
-	s := c.Stats()
-	if s.Hits != 2 || s.Misses != 2 || s.Items != 0 || s.Bytes != 0 || s.MaxBytes != 1<<20 {
-		t.Errorf("stats = %+v", s)
-	}
-	c.Set("b", []byte("2"), 0)
-	c.Clear()
-	if s := c.Stats(); s.Items != 0 || s.Bytes != 0 {
-		t.Errorf("after clear = %+v", s)
+	if none, err := cache.FetchMulti(ctx, c, nil, time.Minute, fn); err != nil || len(none) != 0 || len(asked) != 2 {
+		t.Errorf("no keys = %v %v, fn asked %d times", none, err, len(asked))
 	}
 }
 
-func TestSetSinceRefusesDataOlderThanADelete(t *testing.T) {
-	c := New(1 << 20)
-	before := c.Epoch()
-	c.Delete("k") // a write committed while the read was running
-	if c.SetSince("k", []byte("stale"), 0, before) {
-		t.Error("stored data read before the delete")
-	}
-	if _, ok := c.Get("k"); ok {
-		t.Error("stale value present")
-	}
-	if !c.SetSince("other", []byte("v"), 0, before) {
-		t.Error("a delete of another key refused this one")
-	}
-	if !c.SetSince("k", []byte("fresh"), 0, c.Epoch()) {
-		t.Error("refused data read after the delete")
-	}
+// failing is a Store whose backend is down.
+type failing struct{}
 
-	cleared := c.Epoch()
-	c.Clear()
-	if c.SetSince("x", []byte("v"), 0, cleared) {
-		t.Error("stored data read before Clear")
-	}
+var errDown = errors.New("down")
+
+func (failing) Get(context.Context, string) ([]byte, bool, error) { return nil, false, errDown }
+func (failing) GetMulti(context.Context, []string) (map[string][]byte, error) {
+	return nil, errDown
 }
+func (failing) Set(context.Context, string, []byte, time.Duration) error { return errDown }
+func (failing) SetMulti(context.Context, map[string][]byte, time.Duration) error {
+	return errDown
+}
+func (failing) Delete(context.Context, ...string) error { return errDown }
+func (failing) Clear(context.Context) error             { return errDown }
 
-func TestFetchDoesNotCacheValueDeletedWhileComputing(t *testing.T) {
-	c := New(1 << 20)
-	val, err := c.Fetch("k", 0, func() ([]byte, error) {
-		c.Delete("k")
-		return []byte("old"), nil
+func TestStoreDown(t *testing.T) {
+	ctx := context.Background()
+	c := cache.New(failing{})
+	if v, err := cache.Fetch(ctx, c, "k", time.Minute, func() (int, error) { return 5, nil }); v != 5 || err != nil {
+		t.Errorf("Fetch with the store down = %v %v, want the computed value", v, err)
+	}
+	got, err := cache.FetchMulti(ctx, c, []string{"a"}, time.Minute, func([]string) (map[string]int, error) {
+		return map[string]int{"a": 1}, nil
 	})
-	if err != nil || string(val) != "old" {
-		t.Fatalf("fetch = %q, %v", val, err)
+	if err != nil || got["a"] != 1 {
+		t.Errorf("FetchMulti with the store down = %v %v", got, err)
 	}
-	if _, ok := c.Get("k"); ok {
-		t.Error("value deleted during fn was cached")
+	if _, _, err := cache.Get[int](ctx, c, "k"); !errors.Is(err, errDown) {
+		t.Errorf("Get err = %v", err)
 	}
-	if val, _ := c.Fetch("k", 0, func() ([]byte, error) { return []byte("new"), nil }); string(val) != "new" {
-		t.Errorf("refetch = %q", val)
+	if err := cache.Set(ctx, c, "k", 1, time.Minute); !errors.Is(err, errDown) {
+		t.Errorf("Set err = %v", err)
 	}
-	if _, ok := c.Get("k"); !ok {
-		t.Error("fresh value not cached")
-	}
-}
-
-func TestForgottenDeletesRefuseOlderTokens(t *testing.T) {
-	c := New(1 << 20)
-	c.maxDeleted = 2
-	old := c.Epoch()
-	c.Delete("a")
-	c.Delete("b")
-	c.Delete("c") // forgets a, b and c
-	if c.SetSince("a", []byte("v"), 0, old) {
-		t.Error("token from before forgotten deletes accepted")
-	}
-	if !c.SetSince("a", []byte("v"), 0, c.Epoch()) {
-		t.Error("current token refused")
+	if err := c.Delete(ctx, "k"); !errors.Is(err, errDown) {
+		t.Errorf("Delete err = %v", err)
 	}
 }

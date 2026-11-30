@@ -91,7 +91,7 @@ func TestExportListBatchesNestedLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.Cache().Clear()
+	app.RowCache().Clear()
 	counter.n.Store(0)
 
 	exportList := func() []map[string]any {

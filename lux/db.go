@@ -77,7 +77,7 @@ type epochKey struct{}
 
 // epochHook takes the cache token before every Bun query runs; Record.AfterScanRow stamps it on
 // each scanned row.
-type epochHook struct{ cache *cache.Cache }
+type epochHook struct{ cache *cache.LRU }
 
 func (h epochHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
 	return context.WithValue(ctx, epochKey{}, h.cache.Epoch())
@@ -132,10 +132,12 @@ var errNoRow = errors.New("lux: no row")
 // row matches. The cache keeps the column values, and every call decodes a fresh object the
 // caller may change.
 func (a *App) cachedRow(ctx context.Context, s *schema, ref string) (Model, error) {
-	since := a.cache.Epoch()
-	raw, err := a.cache.FetchSince(rowKey(s.name, ref), a.Config.Cache.TTL, since, func() ([]byte, error) {
+	since := a.rows.Epoch()
+	key, hit := rowKey(s.name, ref), true
+	raw, err := a.rows.FetchSince(key, a.Config.Cache.TTL, since, func() ([]byte, error) {
+		hit = false
 		// shared by concurrent callers, so one canceled request does not fail the others
-		obj, err := loadOne(context.WithoutCancel(ctx), a.db, s, "ref = ?", ref)
+		obj, err := loadOne(fillCtx(context.WithoutCancel(ctx), "row"), a.db, s, "ref = ?", ref)
 		if err != nil {
 			return nil, err
 		}
@@ -144,6 +146,7 @@ func (a *App) cachedRow(ctx context.Context, s *schema, ref string) (Model, erro
 		}
 		return s.encodeRow(obj)
 	})
+	recordCache(ctx, "row", key, hit)
 	if errors.Is(err, errNoRow) {
 		return nil, nil
 	}
@@ -189,7 +192,7 @@ func Load[T any, PT interface {
 	Model
 }](c *Ctx, refs []string) (map[string]PT, error) {
 	s := schemaOf[T](c.App)
-	store := c.App.cache
+	store := c.App.rows
 	since := store.Epoch()
 	out := make(map[string]PT, len(refs))
 	var misses []string
@@ -200,7 +203,10 @@ func Load[T any, PT interface {
 		}
 		seen[ref] = true
 		if c.tx == nil {
-			if raw, ok := store.Get(rowKey(s.name, ref)); ok {
+			key := rowKey(s.name, ref)
+			raw, ok := store.Get(key)
+			recordCache(c.Context(), "row", key, ok)
+			if ok {
 				obj, err := s.decodeRow(raw, ref, since)
 				if err != nil {
 					return nil, err
@@ -214,7 +220,7 @@ func Load[T any, PT interface {
 	if len(misses) == 0 {
 		return out, nil
 	}
-	objs, err := selectModels(c.Context(), c.DB(), s, func(q *bun.SelectQuery) *bun.SelectQuery {
+	objs, err := selectModels(fillCtx(c.Context(), "row"), c.DB(), s, func(q *bun.SelectQuery) *bun.SelectQuery {
 		return q.Where("?TableAlias.ref IN (?)", bun.List(misses))
 	})
 	if err != nil {

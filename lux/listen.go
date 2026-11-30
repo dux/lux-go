@@ -43,7 +43,7 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 		return err
 	}
 	if reconnect {
-		a.cache.Clear()
+		a.rows.Clear()
 		a.streams.resyncAll()
 	}
 	for {
@@ -69,5 +69,5 @@ func rowKey(name, ref string) string { return "row/" + name + "/" + ref }
 
 // dropCached forgets everything cached for one object: its lux.Cached entry and its row.
 func (a *App) dropCached(name, ref string) {
-	a.cache.Delete(exportKey(name, ref), rowKey(name, ref))
+	a.rows.Delete(exportKey(name, ref), rowKey(name, ref))
 }
