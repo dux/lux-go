@@ -368,6 +368,7 @@ Queries that scan no model (`Table(...).Column(...)` into plain values) are not 
 ## API
 
 Every model gets `<name>/show`, `create`, `update` and `delete`, all for logged-in users.
+With `show` comes `<name>/shorts` (`refs`, at most 100): the shorts of those objects, in the order asked, with their `include`; refs that are missing, soft-deleted, refused by `Can(Read)` or repeated are left out, so a client fetches what its store misses and treats an absent ref as gone.
 A model with a `Scope(c, q *bun.SelectQuery) *bun.SelectQuery` method also gets `<name>/list` (`limit`, `cursor`), restricted to the rows the scope selects.
 `lux.Register[User](app, "user", lux.Only("show", "update"))` keeps only the named actions.
 The generated `create` and `update` take every column but the Record and `readonly` ones, and save through `c.Create` and `c.Update`, so `immutable` and `CanSet` apply: a column the caller may not set fails with a 403 field error.
@@ -474,6 +475,11 @@ Publish runs outside any `lux.Tx`: call it after the commit it announces.
 A channel name is `<prefix>:<id>[:<more>]`: parts of ASCII `[a-zA-Z0-9_.-]`, at most 128 characters in all; `lux.ValidChannel(name)` checks it, and `Publish` returns an error for anything else.
 The NOTIFY payload limit applies: the encoded message may not exceed `lux.MaxStreamPayload` (7900 bytes), else `Publish` returns an error, so send a pointer and let the client fetch the detail.
 Nothing is replayed: a stream receives what is published while it is open, delivery is at most once, and a page refetches its state when the stream reopens or reports `resync`.
+
+A model with `Channels() []string` (`lux.ChangeNotifier`) has its writes announced: after a create, update or delete through lux commits, every channel the new object or the stored row names gets `{"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}`, the object first, then what the write dropped through `Invalidates` (cascading).
+The frames go out with `pg_notify` inside the write's transaction, so a rollback sends nothing; a frame over the payload limit carries the object's key alone.
+The keys hold no data: a client refetches what it shows of them through `<name>/shorts`, which checks `Can(Read)`, so a channel per space or board (`space:<ref>`) is narrow enough.
+Writes done with plain Bun or SQL (and `lux.Invalidate`) announce nothing.
 
 Every frame is one `data:` line holding `{"channel": ..., "data": ...}` on the default message event; the client routes on `channel`, and on `data.topic` when the payload is an object.
 `{"resync": true}` says messages may have been lost: this connection's buffer (256 messages) overflowed and was dropped, or the LISTEN connection was lost and came back.

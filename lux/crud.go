@@ -10,8 +10,9 @@ import (
 	"github.com/uptrace/bun"
 )
 
-// registerCRUD adds the generated actions of a model: show, create, update, delete, and list
-// when the model has a Scope method, limited by lux.Only.
+// registerCRUD adds the generated actions of a model: show (and shorts, its batch of short
+// exports), create, update, delete, and list when the model has a Scope method, limited by
+// lux.Only.
 func registerCRUD(app *App, s *schema, o registerOptions) {
 	_, scoped := s.newObject().(Scoper)
 	if o.only != nil && o.only["list"] && !scoped {
@@ -50,6 +51,21 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 					return nil, err
 				}
 				return Full(c, obj)
+			},
+		})
+		app.addAction(&action{
+			Spec: Spec{Name: s.name + "/shorts", Summary: "The short exports of the " + s.name + " objects with these refs that you may read, in their order; " +
+				"missing, deleted and refused refs are left out."},
+			params: []Param{{Name: "refs", Type: "string[]", Desc: fmt.Sprintf("at most %d refs", maxShortRefs), Required: true}},
+			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
+				var refs []string
+				if err := json.Unmarshal(fields["refs"], &refs); err != nil {
+					return nil, InvalidField("refs", "must be a list of refs")
+				}
+				if len(refs) > maxShortRefs {
+					return nil, InvalidField("refs", fmt.Sprintf("at most %d refs", maxShortRefs))
+				}
+				return readableShorts(c, s, refs)
 			},
 		})
 	}

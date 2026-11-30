@@ -67,3 +67,21 @@ func TestIncludeAddsKeys(t *testing.T) {
 		t.Fatalf("included = %v, want the drive once", got)
 	}
 }
+
+// <model>/shorts answers what the caller may read, in the order asked, each once.
+func TestShortsActionKeepsReadableRefs(t *testing.T) {
+	app, ann, bob := apiApp(t)
+	c := system(app)
+	mine := &Project{Name: "Mine", OwnerRef: ann.Ref}
+	theirs := &Project{Name: "Theirs", OwnerRef: bob.Ref}
+	mustCreate(t, c, mine, theirs)
+
+	status, body := call(t, app, "ann@example.com", "project/shorts", `{"refs":["`+theirs.Ref+`","`+mine.Ref+`","nope","`+mine.Ref+`"]}`)
+	if status != 200 {
+		t.Fatalf("project/shorts = %d %s", status, body)
+	}
+	items := decode(t, body)["data"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["name"] != "Mine" {
+		t.Errorf("shorts = %v, want Mine alone", items)
+	}
+}

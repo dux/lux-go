@@ -80,6 +80,8 @@ func (f *file) Invalidates() []Key { return []Key{KeyOf[folder](f.FolderRef)} }
 
 func (f *file) Includes() []Key { return []Key{KeyOf[folder](f.FolderRef)} }
 
+func (f *file) Channels() []string { return []string{"folder:" + f.FolderRef} }
+
 func (d *drive) Short(*Ctx) (any, error) { return folderJSON{Ref: d.Ref, Name: d.Name}, nil }
 func (d *drive) Full(*Ctx) (any, error)  { return folderJSON{Ref: d.Ref, Name: d.Name}, nil }
 

@@ -479,6 +479,9 @@ func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bo
 			return nil, err
 		}
 	}
+	if err := notifyChanged(ctx, tx, s.name, ref, obj, old, keys); err != nil {
+		return nil, err
+	}
 	return keys, nil
 }
 

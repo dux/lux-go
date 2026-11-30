@@ -3,9 +3,12 @@ package lux
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +193,48 @@ func TestStreamCloseChannel(t *testing.T) {
 		t.Fatalf("stream still open: %q", got)
 	}
 	waitSubscribers(t, app, "user:closeme", 0)
+}
+
+// A committed write tells the channels its object names which keys it changed; a rolled back
+// one tells nobody.
+func TestStreamChangedKeys(t *testing.T) {
+	app := newApp(t, nil, registerFolders)
+	app.SessionChannels(func(c *Ctx) []string { return strings.Fields(c.R.Header.Get("X-Test-Channels")) })
+	srv := streamServer(t, app)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go app.Listen(ctx)
+	waitListening(t, app.pool)
+	c := system(app)
+	d := &drive{Name: "D"}
+	mustCreate(t, c, d)
+	f := &folder{Name: "F", DriveRef: d.Ref}
+	mustCreate(t, c, f)
+
+	conn := openStream(t, srv.URL, "folder:"+f.Ref)
+	waitSubscribers(t, app, "folder:"+f.Ref, 1)
+	rollback := errors.New("rolled back")
+	if err := Tx(c, func(c *Ctx) error { mustCreate(t, c, &file{Name: "gone", FolderRef: f.Ref}); return rollback }); err != rollback {
+		t.Fatalf("tx = %v", err)
+	}
+	x := &file{Name: "x", FolderRef: f.Ref}
+	mustCreate(t, c, x)
+
+	var frame struct {
+		Channel string
+		Data    struct {
+			Topic string
+			Keys  []string
+		}
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(conn.next(t), "data: ")), &frame); err != nil {
+		t.Fatal(err)
+	}
+	keys := frame.Data.Keys
+	if frame.Channel != "folder:"+f.Ref || frame.Data.Topic != "changed" || len(keys) != 3 || keys[0] != "file/"+x.Ref ||
+		!slices.Contains(keys, "folder/"+f.Ref) || !slices.Contains(keys, "drive/"+d.Ref) {
+		t.Fatalf("frame = %+v, want file x, its folder and drive on folder:%s", frame, f.Ref)
+	}
 }
 
 func TestStreamSlowConsumerResyncs(t *testing.T) {

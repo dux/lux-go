@@ -124,3 +124,30 @@ func (c *Ctx) Included() (map[string]map[string]any, error) {
 	}
 	return in.shorts, nil
 }
+
+// maxShortRefs is how many refs one generated <model>/shorts call takes.
+const maxShortRefs = 100
+
+// readableShorts is <model>/shorts: the shorts of the objects with refs the viewer may read, in
+// the order of refs, through the row cache; missing, soft-deleted, refused and repeated refs are
+// left out, so a client tells a gone object from a loaded one by its absence.
+func readableShorts(c *Ctx, s *schema, refs []string) ([]any, error) {
+	objs, err := s.load(c, refs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(objs))
+	for _, ref := range refs {
+		obj := objs[ref]
+		delete(objs, ref)
+		if d, soft := obj.(SoftDeleter); obj == nil || soft && d.Deleted() || Authorize(c, obj, Read) != nil {
+			continue
+		}
+		v, err := Short(c, obj)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}

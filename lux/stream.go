@@ -8,9 +8,12 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // Server-sent event channels: GET /_lux_/stream carries, per browser session, the channels that
@@ -89,15 +92,83 @@ type streamMsg struct {
 }
 
 func (a *App) notifyStream(ctx context.Context, m streamMsg) error {
-	payload, err := json.Marshal(m)
+	payload, err := streamPayload(m)
 	if err != nil {
 		return err
 	}
-	if len(payload) > MaxStreamPayload {
-		return fmt.Errorf("lux: publish %s: message is %d bytes, the limit is %d; send a pointer and fetch the detail", m.Channel, len(payload), MaxStreamPayload)
-	}
-	_, err = a.pool.Exec(ctx, "SELECT pg_notify($1, $2)", streamNotify, string(payload))
+	_, err = a.pool.Exec(ctx, "SELECT pg_notify($1, $2)", streamNotify, payload)
 	return err
+}
+
+// streamPayload is m as the NOTIFY payload, refused above MaxStreamPayload.
+func streamPayload(m streamMsg) (string, error) {
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	if len(payload) > MaxStreamPayload {
+		return "", fmt.Errorf("lux: publish %s: message is %d bytes, the limit is %d; send a pointer and fetch the detail", m.Channel, len(payload), MaxStreamPayload)
+	}
+	return string(payload), nil
+}
+
+// ChangeNotifier is optional: the stream channels told when the object is written (the channel
+// of its space, of its board). After a create, update or delete through lux commits, each of
+// them, from the stored row as well as the new one, gets
+// {"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}: the object and what the
+// write dropped through Invalidates. A client refetches what it shows of those
+// (<model>/shorts checks Read), so the keys carry no data. Writes done with plain Bun or SQL
+// tell nobody.
+type ChangeNotifier interface {
+	Channels() []string
+}
+
+// changedTopic is the topic of the frames ChangeNotifier channels get.
+const changedTopic = "changed"
+
+// notifyChanged sends the "changed" frames of one write of obj (old: the stored row, nil for a
+// create) in the write's transaction, so only its commit delivers them. keys is what the write
+// dropped besides the object; a frame over MaxStreamPayload carries the object's key alone.
+func notifyChanged(ctx context.Context, tx bun.Tx, name, ref string, obj, old Model, keys []change) error {
+	var channels []string
+	for _, m := range []Model{old, obj} {
+		if n, ok := m.(ChangeNotifier); ok {
+			for _, ch := range n.Channels() {
+				if !ValidChannel(ch) {
+					slog.Warn("lux: Channels returned an invalid channel", "model", name, "channel", ch)
+				} else if !slices.Contains(channels, ch) {
+					channels = append(channels, ch)
+				}
+			}
+		}
+	}
+	if len(channels) == 0 {
+		return nil
+	}
+	changed := []string{name + "/" + ref}
+	for _, k := range keys {
+		changed = append(changed, k.name+"/"+k.ref)
+	}
+	for _, ch := range channels {
+		payload, err := changedPayload(ch, changed)
+		if err != nil {
+			if payload, err = changedPayload(ch, changed[:1]); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT pg_notify(?, ?)", streamNotify, payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func changedPayload(channel string, keys []string) (string, error) {
+	data, err := json.Marshal(map[string]any{"topic": changedTopic, "keys": keys})
+	if err != nil {
+		return "", err
+	}
+	return streamPayload(streamMsg{Channel: channel, Data: data})
 }
 
 // streamHub is the registry of this process's open streams.
