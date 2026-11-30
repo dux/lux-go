@@ -378,6 +378,40 @@ Bearer requests need no token because the cookie never logs them in; any other `
 Pages put it in `<meta name="csrf-token" content="{{.CSRF}}">` for scripts, forms in `<input type="hidden" name="_csrf" value="{{.CSRF}}">`.
 `app.CSRFExempt("/saml/acs/")` turns the check off for paths with that prefix, for endpoints other sites post to.
 
+## Streams
+
+Server-sent events push messages from the server to open pages: `GET /_lux_/stream`, registered by lux like `/api/`.
+A browser holds one stream, scoped to its session, and the client takes no parameters: the server decides what the stream carries, so a channel name is the audience.
+
+```go
+app.SessionChannels(func(c *lux.Ctx) []string {
+	if c.UserRef() == "" {
+		return nil // a guest gets 403, which EventSource treats as final
+	}
+	return []string{"user:" + c.UserRef()}
+})
+
+app.Publish(ctx, "user:"+ref, map[string]any{"topic": "inbox", "count": 3})
+```
+
+`app.SessionChannels(fn)` runs for every connection after the `Before` hooks, so `c.UserRef()`, `c.Session()` and `c.Var` are there; register it before `Run`.
+Nil or empty answers 403, and without the call the endpoint answers 501; names that are not valid channels are dropped.
+`app.Publish(ctx, channel, data)` takes anything JSON encodes, from a request, a goroutine or a job, and every open stream on that channel in every process on the database receives it.
+Delivery goes through `pg_notify('lux_stream', ...)` and the process's `Listen` (which `Run` starts, one LISTEN connection shared with the cache invalidation), so a process that never calls `Listen` publishes but does not receive.
+Publish runs outside any `lux.Tx`: call it after the commit it announces.
+`app.CloseChannel(ctx, channel)` ends every open stream on that channel in every process; EventSource reconnects and `SessionChannels` decides again, so call it after a logout or a revoked role.
+`app.StreamSubscribers(channel)` counts this process's open streams on a channel.
+
+A channel name is `<prefix>:<id>[:<more>]`: parts of ASCII `[a-zA-Z0-9_.-]`, at most 128 characters in all; `lux.ValidChannel(name)` checks it, and `Publish` returns an error for anything else.
+The NOTIFY payload limit applies: the encoded message may not exceed `lux.MaxStreamPayload` (7900 bytes), else `Publish` returns an error, so send a pointer and let the client fetch the detail.
+Nothing is replayed: a stream receives what is published while it is open, delivery is at most once, and a page refetches its state when the stream reopens or reports `resync`.
+
+Every frame is one `data:` line holding `{"channel": ..., "data": ...}` on the default message event; the client routes on `channel`, and on `data.topic` when the payload is an object.
+`{"resync": true}` says messages may have been lost: this connection's buffer (256 messages) overflowed and was dropped, or the LISTEN connection was lost and came back.
+The handshake sends a random `retry:` of 1 to 5 seconds, so tabs do not all reconnect at once after a deploy, and `: ping` goes out every 30 seconds so proxies keep the connection open.
+The stream lifts the server's read deadline and gives each write 30 seconds, so a reader that stopped reading ends its own stream.
+On shutdown `Run` ends every open stream before `Shutdown`, so they do not hold it until its timeout.
+
 ## Routes
 
 `app.Get`, `app.Post` and `app.Handle` take Go `ServeMux` patterns and a `func(c *lux.Ctx) error`; `app.Match("GET POST", "/", h)` registers one handler for several methods, and every other method answers 405 with an `Allow` header.
@@ -581,7 +615,7 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | `lux/crypt` | `DeriveKey(secret, purpose)` (HKDF-SHA256, 64 bytes), `Sign`/`Verify` (Lux::Utils::Crypt tokens: HS512 JWT over `{"data", "exp"}`, signed, not encrypted), `Seal`/`Unseal` (AES-256-GCM under a 32-byte key, `v1:` prefix), `HMACSHA1`, `SHA256Hex(s)`, `SHA1Hex(s)` (hex digests) |
 | `lux/fetch` | `Get(ctx, url, maxBytes)` for user-supplied URLs: http(s) only, public addresses only (checked at dial time, redirects too; IPv6 prefixes that embed or translate IPv4, i.e. IPv4-compatible, SIIT, NAT64, 6to4 and Teredo, are refused), 3 redirects, 15s; `PublicAddr(ip)`; `NewClient(allow)` is that client dialing only IPs `allow` accepts, `Do(client, req, maxBytes)` sends any request on it (scheme checked, `UserAgent` unless set, a body over `maxBytes` is an error, any status); apps set `fetch.UserAgent` |
 | `lux/img` | `Sniff(data)` (PNG, JPEG, GIF, WebP, BMP or AVIF, else `""`), `Ext(kind)`, `ToAVIF` through ImageMagick when `magick` is installed |
-| `lux/cdn` | `Store{R2, Dir, Dev, Prefix, Resizer}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the image proxy `Resizer` (`<Resizer>/w<width>?<url>`) so a foreign host never sees the viewer, or to `u` without one |
+| `lux/cdn` | `Store{R2, Dir, Dev, Prefix, Resizer}`: `Put` stores an image under `<dev/>hash/<prefix>/<sha1>.<ext>` on Cloudflare R2, or under `<Dir>/uploads` without R2 keys; `PutObject` stores any file (not only images) under a key you name, same destinations; `PutURL` downloads through `fetch.Get` first; `Own`, `Local` and `Displayable` check URLs users post; `Sized(u, width)` is a sized URL where the store or a known image host (Unsplash, Pexels, imgix, Twitter, Flickr, dicebear) can size it, else `""`, and `Resized(u, width)` falls back to the image proxy `Resizer` (`<Resizer>/w<width>?<url>`) so a foreign host never sees the viewer, or to `u` without one |
 | `lux/asset` | for a public dir with a front-end build: `URL(dir, name, dev)` is `/assets/<hashed>` from `<dir>/manifest.json` (read once in production, again on change in development), else `/assets/<name>?v=<mtime>`; `Hashed` the manifest entry, `Tag` the `<script>` or stylesheet `<link>`, `FaviconTags(dir, dev)` the favicon links versioned by the svg's hash; `Serve(w, r, dir)` answers a GET or HEAD for a regular file under `dir` and reports whether it did, for an app that serves its public dir from `app.Before` ahead of its routes: `/assets/<name>.<8 hex>.<ext>` is cached for a year as immutable, any other file drops the `Cache-Control` set before the call |
 | `lux/cache` | `NewTTL[V](ttl)`: a small map of decoded values that expire, next to the byte-bounded `Cache` |
 | `lux/ptr` | `Val(p)`, `NonZero(v)` (nil for the zero value, so a blank field writes NULL), `Unix(t)` for nullable columns; `new(v)` covers the rest |

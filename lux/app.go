@@ -60,6 +60,7 @@ type App struct {
 	loadErr          error
 	mailSlots        chan struct{} // one per running background send
 	mailWG           sync.WaitGroup
+	streams          *streamHub // SessionChannels, Publish
 
 	aead         cipher.AEAD // seals the session cookie
 	csrfExempt   []string    // path prefixes
@@ -131,6 +132,7 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		actions:   map[string]*action{},
 		aead:      aead,
 		mailSlots: make(chan struct{}, mailSenders),
+		streams:   newStreamHub(),
 	}
 	a.db = a.db.WithQueryHook(epochHook{a.cache})
 	return a, nil
@@ -142,6 +144,7 @@ func (a *App) DB() *bun.DB { return a.db }
 
 // Close waits for background mail sends, then closes the database; Run does it on shutdown.
 func (a *App) Close() {
+	a.endStreams()
 	a.mailWG.Wait()
 	_ = a.db.Close()
 	a.pool.Close()
@@ -204,6 +207,7 @@ func (a *App) Handler() http.Handler {
 	a.mux.Handle("GET /api/openapi.json", a.wrap(a.serveOpenAPI))
 	a.mux.Handle("POST /api/{model}/{action}", a.wrap(a.serveAction))
 	a.mux.Handle("/api/", a.wrap(a.serveAPINotFound))
+	a.mux.Handle("GET "+streamPath, a.wrap(a.serveStream))
 	if a.Config.Auth.Path != "" {
 		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}
@@ -349,9 +353,9 @@ func (a *App) Migrate(ctx context.Context) error {
 	return a.runHooks(ctx, a.onMigrate)
 }
 
-// Server timeouts. lux serves no streams, so the write deadline (which runs from the request
-// headers to the end of the answer) can stay short; a handler that needs longer, such as a slow
-// upload, extends its own with http.NewResponseController(c.W).
+// Server timeouts. The write deadline (which runs from the request headers to the end of the
+// answer) stays short; a handler that needs longer, such as a slow upload, extends its own with
+// http.NewResponseController(c.W), as the event stream does.
 const (
 	serverReadHeaderTimeout = 10 * time.Second
 	serverReadTimeout       = 30 * time.Second // the whole request, body included
@@ -390,6 +394,7 @@ func (a *App) Run() error {
 	listenCtx, stopListen := context.WithCancel(ctx)
 	defer stopListen()
 	go a.Listen(listenCtx)
+	srv.RegisterOnShutdown(a.endStreams) // open streams would hold Shutdown until its timeout
 
 	errc := make(chan error, 1)
 	go func() {

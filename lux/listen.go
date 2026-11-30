@@ -10,8 +10,9 @@ import (
 const notifyChannel = "lux_cache"
 
 // Listen drops cached exports that other processes changed, from LISTEN lux_cache notifications,
+// and delivers published stream messages (LISTEN lux_stream) to this process's open streams,
 // until ctx ends. Run starts it; tests call it directly. After a lost connection it clears the
-// whole cache, since notifications may have been missed.
+// whole cache and tells every stream to resync, since notifications may have been missed.
 func (a *App) Listen(ctx context.Context) {
 	reconnect := false
 	for ctx.Err() == nil {
@@ -35,11 +36,15 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 		return err
 	}
 	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+streamNotify); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
 		return err
 	}
 	if reconnect {
 		a.cache.Clear()
+		a.streams.resyncAll()
 	}
 	for {
 		n, err := conn.Conn().WaitForNotification(ctx)
@@ -47,6 +52,10 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 			// the conn may still be in LISTEN state or broken; never return it to the pool
 			_ = conn.Hijack().Close(context.Background())
 			return err
+		}
+		if n.Channel == streamNotify {
+			a.streams.deliver(n.Payload)
+			continue
 		}
 		if name, ref, ok := strings.Cut(n.Payload, "/"); ok {
 			a.dropCached(name, ref)
