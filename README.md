@@ -340,6 +340,7 @@ Call them through `lux.Short(c, obj)`, `lux.Full(c, obj)` and `lux.ShortList(c, 
 An API answer carries their shorts once each in `include`, by model name and ref (`{"board": {"<ref>": {...}}}`), recursively: what an included object's `Includes` names comes too.
 `c.Included()` returns the same map for a page, after its view ran, to hand to its client; missing and soft-deleted objects are left out.
 No policy is checked, as with `lux.Load`: an included object is shown through the one that names it.
+An export that names objects its row does not (a board's members, read from their permissions) records them with `c.Include(lux.KeyOf[User](ref), ...)`.
 
 `lux.Load[User](c, refs)` returns the objects with those refs, keyed by ref, through the row cache: cached rows are reused and the misses load in one query.
 It checks no policy, so use it for objects the caller already sees through the object that nests them (a list's owner and members).

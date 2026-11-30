@@ -50,3 +50,20 @@ func TestAPIAnswerIncludesWhatTheExportsName(t *testing.T) {
 		t.Fatalf("a drive includes nothing, got %v", got)
 	}
 }
+
+// c.Include adds keys an export names without Includes; they resolve like the others.
+func TestIncludeAddsKeys(t *testing.T) {
+	app := newApp(t, nil, registerFolders)
+	c := system(app)
+	d := &drive{Name: "D"}
+	mustCreate(t, c, d)
+	c = app.NewCtx(t.Context())
+	c.Include(KeyOf[drive](d.Ref), KeyOf[drive](d.Ref), KeyOf[drive]("not a ref"))
+	got, err := c.Included()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got["drive"]) != 1 || got["drive"][d.Ref] == nil {
+		t.Fatalf("included = %v, want the drive once", got)
+	}
+}

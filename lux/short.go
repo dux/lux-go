@@ -49,12 +49,20 @@ type included struct {
 }
 
 func (c *Ctx) include(obj Model) {
-	inc, ok := obj.(Includer)
-	if !ok || c.incl == nil {
+	if inc, ok := obj.(Includer); ok {
+		c.Include(inc.Includes()...)
+	}
+}
+
+// Include records keys in the request's include map, beside what Short, Full and ShortList
+// record through Includes: for objects an export names that its row does not (a board's members,
+// read from their permissions). Call it from the export that names them.
+func (c *Ctx) Include(keys ...Key) {
+	if c.incl == nil {
 		return
 	}
 	in := c.incl
-	for _, k := range inc.Includes() {
+	for _, k := range keys {
 		if in.seen[k] || !refPattern.MatchString(k.ref) {
 			continue
 		}
