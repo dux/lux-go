@@ -35,23 +35,34 @@ func (a *App) devMenu() bool { return a.Config.Env == "development" }
 
 // devRecord is one finished request as the dev menu and bin/app profile show it.
 type devRecord struct {
-	ID     string         `json:"id"`
-	Method string         `json:"method"`
-	Path   string         `json:"path"`
-	Status int            `json:"status"`
-	MS     float64        `json:"ms"`
-	User   string         `json:"user"` // the email of the request's user, "" for a guest
-	Views  []devView      `json:"views"`
-	SQL    int            `json:"sql"`
-	SQLMS  float64        `json:"sql_ms"`
-	Groups []devGroup     `json:"groups"` // the SQL by shape, the most time first
-	Cache  []devCacheStat `json:"cache"`
+	ID      string         `json:"id"`
+	Method  string         `json:"method"`
+	Path    string         `json:"path"`
+	Status  int            `json:"status"`
+	MS      float64        `json:"ms"`
+	User    string         `json:"user"` // the email of the request's user, "" for a guest
+	Views   []devView      `json:"views"`
+	SQL     int            `json:"sql"`
+	SQLMS   float64        `json:"sql_ms"`
+	Groups  []devGroup     `json:"groups"` // the SQL by shape, the most time first
+	Cache   []devCacheStat `json:"cache"`
+	Queries []devQuery     `json:"queries"` // every query in run order
 }
 
 type devView struct {
 	File  string  `json:"file"`
 	MS    float64 `json:"ms"`
 	Count int     `json:"count"`
+}
+
+type devQuery struct {
+	SQL    string   `json:"sql"`
+	MS     float64  `json:"ms"`
+	Rows   int64    `json:"rows"`
+	At     string   `json:"at"`
+	Fill   string   `json:"fill,omitempty"`
+	Error  string   `json:"error,omitempty"`
+	Labels []string `json:"labels"` // the labels of its shape's group
 }
 
 // devRecords keeps the last maxDevRecords requests that rendered a view or ran SQL.
@@ -115,7 +126,8 @@ func (a *App) finishDev(c *Ctx, r *http.Request, status int, took time.Duration)
 	if rec.ID == "" {
 		return
 	}
-	rec.Groups, rec.Cache = buildGroups(lines), buildCacheStats(lookups)
+	rec.Groups, rec.Queries = buildSQL(lines)
+	rec.Cache = buildCacheStats(lookups)
 	if out, ok := r.Context().Value(profileKey{}).(*devRecord); ok {
 		*out = *rec
 	}

@@ -56,6 +56,13 @@ func TestDevMenu(t *testing.T) {
 		t.Errorf("request record = %v", got)
 	}
 
+	if queries, _ := got["queries"].([]any); len(queries) != int(got["sql"].(float64)) || queries[0].(map[string]any)["at"] == "" {
+		t.Errorf("queries = %v", got["queries"])
+	}
+	if _, md := do(app, loopback("GET", devPrefix+"requests/"+id+"?format=md")); !strings.Contains(md, "### Queries in run order\n\n#1 ") {
+		t.Errorf("md report:\n%s", md)
+	}
+
 	if _, body := do(app, loopback("GET", devPrefix+"users?q=friend")); !strings.Contains(body, "ana@example.com") || strings.Contains(body, "bob@example.com") {
 		t.Errorf("users?q=friend = %s", body)
 	}

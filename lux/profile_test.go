@@ -71,7 +71,7 @@ func TestProfile(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatalf("%v: %s", err, out.String())
 	}
-	if rep.Status != 200 || rep.User != "a@x.com" || rep.Cold == nil || rep.Cold.SQL <= rep.SQL || rep.Cold.Misses == 0 {
+	if rep.Status != 200 || rep.User != "a@x.com" || rep.Cold == nil || rep.Cold.SQL <= rep.SQL || rep.Cold.Misses == 0 || len(rep.Queries) != rep.SQL {
 		t.Fatalf("report = status %d user %q cold %+v warm sql %d", rep.Status, rep.User, rep.Cold, rep.SQL)
 	}
 	labels := map[string][]string{}
@@ -115,10 +115,10 @@ func TestProfileLabelsCacheFills(t *testing.T) {
 		{kind: "sql", text: `SELECT * FROM "users" AS "user" WHERE ("user"."ref" = 'a')`, at: "x.go:1", fill: "row"},
 		{kind: "sql", text: `SELECT * FROM "users" AS "user" WHERE ("user"."ref" = 'b')`, at: "x.go:1"},
 	}
-	if g := buildGroups(lines[:1]); len(g) != 1 || !slices.Equal(g[0].Labels, []string{"miss"}) || g[0].Fill != "row" {
+	if g, q := buildSQL(lines[:1]); len(g) != 1 || !slices.Equal(g[0].Labels, []string{"miss"}) || g[0].Fill != "row" || !slices.Equal(q[0].Labels, []string{"miss"}) {
 		t.Errorf("a row cache fill = %+v", g)
 	}
-	if g := buildGroups(lines); len(g) != 1 || len(g[0].Labels) != 0 || g[0].Fill != "" {
+	if g, _ := buildSQL(lines); len(g) != 1 || len(g[0].Labels) != 0 || g[0].Fill != "" {
 		t.Errorf("a shape only partly filling the cache = %+v", g)
 	}
 }

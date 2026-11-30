@@ -615,9 +615,11 @@ Cmd/ctrl + right click anywhere opens the menu (a plain right click keeps the br
 It is plain JS in a shadow DOM, so it works with any front end and the app's CSS never reaches it; a static page (no layout render) adds `<script src="/lux/dev.js" defer></script>` itself.
 
 * Verbose log: the on/off switch of the [verbose log](#verbose-log).
-* Templates in use: the views, partials and layout of the page with their render times, and the request's status, time and SQL count; then up to 3 later HTML responses for other URLs (an open dialog, a fragment). A click opens the file in VS Code (`vscode://file/...`), `copy` copies its `./` path.
-  Under the views, the request's cache reads and its 5 SQL shapes with the most time, labelled as in [Profile](#profile); a click opens the app line that ran the shape. `report` copies the request's profile as Markdown, `cmd` the `bin/app profile` line that runs it again as the same user.
-* Login as: the users, recently updated first, searched by email or name (when the user model has a `name` column); a click reloads the page with `?uref=<email>` (see Auth), `log out` clears the session.
+* Requests: the page's request with its status and time, then up to 3 later HTML responses for other URLs (an open dialog, a fragment). `report` copies the request's profile as Markdown, `cmd` the `bin/app profile` line that runs it again as the same user.
+  Under each, one templates line (file count and the page's own template), one SQL line (query count, time, shapes and the shapes per label as in [Profile](#profile)) and the cache reads.
+  A click on the templates line opens the templates dialog: the views, partials and layout, each file once in render order with its render count (render times are in the [verbose log](#verbose-log) and [Profile](#profile)); a click opens the file in VS Code (`vscode://file/...`), `copy` copies its `./` path, `copy all` every path.
+  A click on the SQL line opens the SQL dialog, in run order (every query) or by shape (the most time first, with the app lines that ran it); each formatted, with its time, share of the SQL time, rows, the cache it fills, its labels and, for a query, `same as #N` for an exact repeat. Above them the totals (queries, time, rows, shapes, repeats, slowest, count per statement). A click on an app line opens it, `copy` copies one query, `copy all` every query with its stats as SQL comments.
+* Login as: the current user; a click opens the users, recently updated first, searched by email or name (when the user model has a `name` column). A click on one (or Enter for the first) reloads the page with `?uref=<email>` (see Auth), `log out` clears the session.
 
 Every development response carries its request id in `X-Lux-Dev`; the menu reads the page's from its script tag and later ones from the `fetch` and `XMLHttpRequest` responses it watches, so it follows fez pjax navigations.
 lux keeps the last 200 requests that rendered a view or ran SQL in memory.
@@ -627,7 +629,7 @@ The menu's endpoints answer only loopback requests (a dev proxy such as dboss pa
 | --- | --- |
 | `GET /lux/dev.js` | the menu |
 | `GET`, `POST /lux/dev/debug` | the verbose log switch |
-| `GET /lux/dev/requests/<id>` | `{root, request: {method, path, status, ms, user, views: [{file, ms, count}], sql, sql_ms, groups, cache}}` (`groups` and `cache` as `bin/app profile --json`); `root` is the working dir the view and app files are relative to; `?format=text` or `?format=md` answers the profile report instead |
+| `GET /lux/dev/requests/<id>` | `{root, request: {method, path, status, ms, user, views: [{file, ms, count}], sql, sql_ms, groups, queries, cache}}` (`groups`, `queries` and `cache` as `bin/app profile --json`); `root` is the working dir the view and app files are relative to; `?format=text` or `?format=md` answers the profile report instead |
 | `GET /lux/dev/users?q=` | up to 20 `{ref, email, name}` |
 | `GET /lux/dev/logout?to=<path>` | clears the session and redirects to `to` (a local path, else `/`) |
 
@@ -664,7 +666,8 @@ The queries are grouped by shape (every literal value as `?`, lists folded to `(
 
 The cache line counts the reads of the row cache (`row`: `lux.Load` and the session user), the export cache (`export`: `lux.Cached`) and the app cache (`app`: `app.Cache()`), and the report lists the first missed keys of each.
 `--explain` runs `EXPLAIN (ANALYZE, BUFFERS)` on the first query of each SELECT shape, in a transaction it rolls back, and adds Postgres' execution time, shown when it is 1ms or more, and the issues it finds: a sequential scan reading 1000 rows or more, a row estimate off by 10 times or more, a plan node run 1000 times or more (an N+1 inside the query), a sort on disk.
-`--json` prints the report as JSON; the dev menu's `report` copies it as Markdown with the full query of every labelled shape.
+`--json` prints the report as JSON, with `queries`: every query in run order as `{sql, ms, rows, at, fill, error, labels}` (`labels` those of its shape).
+The dev menu's `report` copies it as Markdown with the full query of every labelled shape, then every query in run order with its time, rows, app line, labels and `same as #N` for an exact repeat.
 
 ## Locale
 

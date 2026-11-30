@@ -116,8 +116,9 @@ func isIdentByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// buildGroups groups the SQL lines by shape, labelled, the most time first.
-func buildGroups(lines []debugLine) []devGroup {
+// buildSQL groups the SQL lines by shape, labelled, the most time first, and lists every query
+// in run order with the labels of its shape.
+func buildSQL(lines []debugLine) ([]devGroup, []devQuery) {
 	type acc struct {
 		g       devGroup
 		texts   map[string]bool
@@ -126,6 +127,8 @@ func buildGroups(lines []debugLine) []devGroup {
 	}
 	byShape := map[string]*acc{}
 	var order []*acc
+	queries := []devQuery{}
+	var shapes []*acc // per query, its shape
 	for _, l := range lines {
 		if l.kind != "sql" {
 			continue
@@ -154,10 +157,12 @@ func buildGroups(lines []debugLine) []devGroup {
 		if l.err != "" && g.Error == "" {
 			g.Error = l.err
 		}
+		queries = append(queries, devQuery{SQL: l.text, MS: ms(l.dur), Rows: l.rows, At: l.at, Fill: l.fill, Error: l.err})
+		shapes = append(shapes, a)
 	}
 	groups := make([]devGroup, 0, len(order))
 	for _, a := range order {
-		g := a.g
+		g := &a.g
 		for at, n := range a.callers {
 			g.Callers = append(g.Callers, devCaller{At: at, Count: n})
 		}
@@ -177,7 +182,10 @@ func buildGroups(lines []debugLine) []devGroup {
 		if a.fills == 0 && byRefShape.MatchString(g.Shape) {
 			g.Labels = append(g.Labels, "by-ref")
 		}
-		groups = append(groups, g)
+		groups = append(groups, *g)
+	}
+	for i, a := range shapes {
+		queries[i].Labels = a.g.Labels
 	}
 	slices.SortStableFunc(groups, func(x, y devGroup) int {
 		switch {
@@ -188,7 +196,7 @@ func buildGroups(lines []debugLine) []devGroup {
 		}
 		return 0
 	})
-	return groups
+	return groups, queries
 }
 
 // buildCacheStats counts the cache reads by cache, in the order row, export, app.
@@ -320,6 +328,7 @@ func (r devReport) text(md bool) string {
 	}
 	if md {
 		r.mdExamples(&b)
+		r.mdQueries(&b)
 	}
 	return b.String()
 }
@@ -343,6 +352,32 @@ func (r devReport) mdExamples(b *strings.Builder) {
 		if g.Explain.notable() {
 			fmt.Fprintf(b, "\nEXPLAIN: %s\n", g.Explain.summary())
 		}
+	}
+}
+
+// mdQueries lists every query in run order with its stats: the order shows where an N+1 loop or
+// a repeat starts.
+func (r devReport) mdQueries(b *strings.Builder) {
+	if len(r.Queries) == 0 {
+		return
+	}
+	b.WriteString("\n### Queries in run order\n")
+	first := make(map[string]int, len(r.Queries))
+	for i, q := range r.Queries {
+		notes := []string{fmt.Sprintf("%.1fms", q.MS), fmt.Sprintf("%d rows", q.Rows), "from `" + q.At + "`"}
+		notes = append(notes, q.Labels...)
+		if q.Fill != "" {
+			notes = append(notes, "fills the "+q.Fill+" cache")
+		}
+		if n, ok := first[q.SQL]; ok {
+			notes = append(notes, fmt.Sprintf("same as #%d", n))
+		} else {
+			first[q.SQL] = i + 1
+		}
+		if q.Error != "" {
+			notes = append(notes, "ERROR "+q.Error)
+		}
+		fmt.Fprintf(b, "\n#%d %s\n\n```sql\n%s\n```\n", i+1, strings.Join(notes, ", "), q.SQL)
 	}
 }
 
