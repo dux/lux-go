@@ -190,7 +190,7 @@ func TestRemovedEntriesLeaveNoTags(t *testing.T) {
 	tag := func(name string) Tag { return Tag{Name: name, Since: c.Epoch()} }
 	c.SetSince("a", make([]byte, 100), 0, c.Epoch(), tag("t"))
 	c.SetSince("b", make([]byte, 100), 0, c.Epoch(), tag("t")) // evicts a
-	c.SetSince("b", []byte("x"), 0, c.Epoch(), tag("u"))      // replaces b, now untagged by t
+	c.SetSince("b", []byte("x"), 0, c.Epoch(), tag("u"))       // replaces b, now untagged by t
 	if _, ok := c.tagged["t"]; ok {
 		t.Errorf("tag t still indexes %v", c.tagged["t"])
 	}

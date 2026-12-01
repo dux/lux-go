@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,24 @@ type userSource struct {
 // sessionVersion is u's session_version: sessions signed with another one are logged out.
 func (us *userSource) sessionVersion(u Model) int64 {
 	return reflect.ValueOf(u).Elem().FieldByIndex(us.version.index).Int()
+}
+
+// email is u's email column.
+func (us *userSource) email(u Model) string {
+	return reflect.ValueOf(u).Elem().FieldByIndex(us.s.byColumn["email"].index).String()
+}
+
+// Admin is true when the current user's email is one of admin_emails, compared
+// case-insensitively; false for guests.
+func (c *Ctx) Admin() bool {
+	u := c.currentUser()
+	if u == nil {
+		return false
+	}
+	email := c.App.users.email(u)
+	return slices.ContainsFunc(c.App.Config.AdminEmails, func(e string) bool {
+		return strings.EqualFold(strings.TrimSpace(e), email)
+	})
 }
 
 const (

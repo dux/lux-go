@@ -145,6 +145,8 @@ default:
   host: http://lvh.me:3000
   secret: 0123456789abcdef0123456789abcdef
   exceptions_log: ~
+  tasks:
+    log_dir: ~
   db:
     url: postgres:///unused
 `

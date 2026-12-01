@@ -144,41 +144,15 @@ var luxPkg = reflect.TypeOf(App{}).PkgPath()
 
 func (a *App) newException(c *Ctx, err error) *exception {
 	r := c.R
-	ex := &exception{err: err, route: r.Pattern}
-	if ex.route == "" || strings.HasPrefix(r.URL.Path, "/api/") {
-		ex.route = r.Method + " " + r.URL.Path
+	route := r.Pattern
+	if route == "" || strings.HasPrefix(r.URL.Path, "/api/") {
+		route = r.Method + " " + r.URL.Path
 	}
-	var dump strings.Builder
-	dump.WriteString(err.Error())
-	if errors.As(err, &ex.panic) {
-		ex.at = appFrame(ex.panic.frames)
-		ex.uid = fingerprint(relPath(ex.at.File), ex.at.Line, fmt.Sprintf("%T", ex.panic.value))
-		dump.WriteString("\n")
-		for _, f := range ex.panic.frames {
-			fmt.Fprintf(&dump, "\n%s\n\t%s:%d", f.Function, f.File, f.Line)
-		}
-	} else {
-		// a returned error has no stack: group by where it surfaced and what it says
-		ex.uid = fingerprint(maskVariable(ex.route), maskVariable(err.Error()))
-		if chain := errorChain(err); len(chain) > 1 {
-			dump.WriteString("\n\n" + strings.Join(chain, "\n"))
-		}
-	}
-
-	ex.rec = exceptionRecord{
-		UID:         ex.uid,
-		Dump:        dump.String(),
-		Message:     err.Error(),
-		User:        logUser(c),
-		IP:          c.IP(),
-		Description: ex.route,
-		Method:      r.Method,
-		URL:         a.scrubURL(Scheme(r) + "://" + r.Host + r.URL.RequestURI()),
-		TS:          time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
-	}
-	if ex.panic != nil {
-		ex.rec.Tags = []string{"panic"}
-	}
+	ex := newExceptionAt(route, err)
+	ex.rec.User = logUser(c)
+	ex.rec.IP = c.IP()
+	ex.rec.Method = r.Method
+	ex.rec.URL = a.scrubURL(Scheme(r) + "://" + r.Host + r.URL.RequestURI())
 	for _, name := range logHeaders {
 		if v := r.Header.Get(name); v != "" {
 			if ex.rec.Headers == nil {
@@ -195,6 +169,46 @@ func (a *App) newException(c *Ctx, err error) *exception {
 		ex.vars[k] = truncate(fmt.Sprintf("%+v", v), 300)
 	}
 	return ex
+}
+
+// newExceptionAt is err as an exception of route (a request's route, "task <name>"): its
+// fingerprint and the request-free part of its log line.
+func newExceptionAt(route string, err error) *exception {
+	ex := &exception{err: err, route: route}
+	if errors.As(err, &ex.panic) {
+		ex.at = appFrame(ex.panic.frames)
+		ex.uid = fingerprint(relPath(ex.at.File), ex.at.Line, fmt.Sprintf("%T", ex.panic.value))
+	} else {
+		// a returned error has no stack: group by where it surfaced and what it says
+		ex.uid = fingerprint(maskVariable(route), maskVariable(err.Error()))
+	}
+	ex.rec = exceptionRecord{
+		UID:         ex.uid,
+		Dump:        exceptionDump(err),
+		Message:     err.Error(),
+		Description: route,
+		TS:          time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+	}
+	if ex.panic != nil {
+		ex.rec.Tags = []string{"panic"}
+	}
+	return ex
+}
+
+// exceptionDump is err's message, then a panic's stack or the chain of wrapped errors.
+func exceptionDump(err error) string {
+	var dump strings.Builder
+	dump.WriteString(err.Error())
+	var p *panicError
+	if errors.As(err, &p) {
+		dump.WriteString("\n")
+		for _, f := range p.frames {
+			fmt.Fprintf(&dump, "\n%s\n\t%s:%d", f.Function, f.File, f.Line)
+		}
+	} else if chain := errorChain(err); len(chain) > 1 {
+		dump.WriteString("\n\n" + strings.Join(chain, "\n"))
+	}
+	return dump.String()
 }
 
 var exceptionsMu sync.Mutex

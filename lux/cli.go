@@ -64,6 +64,8 @@ var builtinCommands = []Command{
 			return app.Seed(ctx)
 		}},
 	profileCommand(),
+	tasksCommand(),
+	taskCommand(),
 }
 
 // Main is an app's main: it runs the command named by the first argument (help when none) on

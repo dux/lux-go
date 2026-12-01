@@ -8,7 +8,7 @@ A complete app, shared todo lists with a Fez UI, is in `./example` (see [Example
 | --- | --- |
 | `lux/` | the library (`import "github.com/dux/lux-go/lux"`) |
 | `lux/cache/` | the byte-bounded LRU cache behind every export, and `TTL` |
-| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/locale/`, `lux/ptr/`, `lux/random/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
+| `lux/cdn/`, `lux/crypt/`, `lux/fetch/`, `lux/img/`, `lux/jwks/`, `lux/link/`, `lux/locale/`, `lux/ptr/`, `lux/random/`, `lux/schedule/`, `lux/text/` | app helpers (see [Helpers](#helpers)) |
 | `lux/luxtest/` | the test harness of an app (see [Testing an app](#testing-an-app)) |
 | `example/` | the todo app: Go code in `app/code`, `main.go` only calls `code.Main` |
 
@@ -47,10 +47,12 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 
 | Command | What |
 | --- | --- |
-| `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, serves, and shuts down gracefully on SIGINT/SIGTERM |
+| `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, starts the [task](#tasks) runner, serves, and shuts down gracefully on SIGINT/SIGTERM |
 | `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
 | `profile` | profiles one request in development, see [Profile](#profile) |
+| `tasks` | lists the [tasks](#tasks) with their schedule, last run and next run |
+| `task` | `bin/app task <name> [json params]` runs a task now, in the foreground, and prints its output; exits 1 when the run fails |
 | `help` | lists the commands, each as `bin/app <command>`; a bare `bin/app` does the same |
 
 An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
@@ -137,6 +139,12 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 | `mail.smtp.host` | off: mail goes to `./tmp/mail` |
 | `mail.smtp.port` | `587` |
 | `mail.smtp.user`, `mail.smtp.password` | off: no auth |
+| `admin_emails` | none: the users `c.Admin()` is true for, the only ones the task viewer admits |
+| `tasks.path` | `/lux/tasks`, the task viewer; `~` = none |
+| `tasks.subdomain` | off; e.g. `tasks`: the viewer answers only on `tasks.<host>` |
+| `tasks.log_dir` | `log/tasks`: `<task>.log` per task; `~` = no files |
+| `tasks.workers` | `4`, at least `1`: runs at once in one serving process |
+| `tasks.keep` | `336h`: ended runs older than this are deleted, except each task's latest |
 
 ## Models
 
@@ -429,6 +437,7 @@ The session user is loaded through the cache, so a logged-in request normally ru
 `auth/me`, `auth/logout` and `auth/logout_all` are built in; an app action of the same name, registered with `lux.API`, replaces the built-in one (e.g. a `logout_all` with the app's own rule).
 Outside production, requests from localhost (`c.IP()`) may send `Authorization: Bearer <email or ref>`, or open any page with `?uref=<email or ref>`, to act as that user; `c.Impersonated()` is true for such a Bearer request, so the app does not check its token again.
 A Bearer value that names no user is left to the app, as in production (an API key it checks itself).
+`c.Admin()` is true when the session user's email is one of `admin_emails` (case-insensitive), false for guests: the [task viewer](#viewer) admits only them, and the app's own admin pages may ask the same.
 
 ## Sessions and CSRF
 
@@ -766,6 +775,89 @@ Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<t
 `Message.Inline` carries files in the mail for the HTML to show as `src="cid:<CID>"` (`lux.Inline{CID: "logo", Type: "image/png", Data: png}`): a reader that blocks remote images still shows them, and the development file has them as `data:` URLs.
 Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
 
+## Tasks
+
+A task is a Go func that lux runs in the background, on a schedule or on demand, records in Postgres and shows to admins in a web viewer.
+An app keeps all of its tasks in one file, `app/code/tasks.go`, whose `registerTasks(app)` runs where `boot` registers the models:
+
+```go
+func registerTasks(app *lux.App) {
+	lux.Task(app, lux.TaskSpec{Name: "verify-domains", Summary: "re-checks realm domain TXT records",
+		Schedule: "30 4 * * *", Timeout: 10 * time.Minute},
+		func(c *lux.Ctx, _ struct{}) error { return verifyDomains(c) })
+
+	lux.Task(app, lux.TaskSpec{Name: "send-report", Summary: "mails a user's report", Retries: 3},
+		func(c *lux.Ctx, p struct {
+			UserRef string `json:"user_ref"`
+		}) error {
+			c.Logf("report for %s", p.UserRef)
+			return sendReport(c, p.UserRef)
+		})
+}
+```
+
+| `TaskSpec` | |
+| --- | --- |
+| `Name` | `^[a-z][a-z0-9_-]*$`, once per app |
+| `Summary` | one line for the viewer and `bin/app tasks` |
+| `Schedule` | `every 10m` (`s`, `m`, `h`, `d`) or a five-field cron expression in the server's local time, the syntax of a dboss `cron:` job (`lux/schedule`); empty = on demand only |
+| `Timeout` | ends the run's ctx; default 10 minutes |
+| `Retries` | new attempts after a failed, timed out or interrupted run, 1m, 2m, 4m ... apart (at most 1h); default 0 |
+
+A bad name or schedule panics at registration.
+The func gets a system context (`AsSystem`) whose ctx ends on the timeout, on a cancel from the viewer and at shutdown, so a task returns once `c.Context()` is done: lux can't stop a goroutine that ignores it.
+Its params are the run's JSON decoded into `P`, unknown fields being an error; a task without params takes `struct{}`.
+`c.Logf(format, args...)` writes a line to the run's output and `c.LogWriter()` is an `io.Writer` onto it, line by line, for a command (`cmd.Stdout = c.LogWriter()`); outside a task both go to slog, so helpers shared with requests can call them.
+A task that returns nil succeeded; an error or a panic fails the run, and one that is not a `*lux.Error` (whose 4xx means the task refused, as in a request: bad params, a row that is gone) also goes to `exceptions_log`, described as `task <name>` and tagged `task`, so dboss lists it with the app's exceptions.
+
+A run starts from:
+
+* the schedule: every serving process (`bin/app serve`) runs the scheduler, and a slot runs once whatever the number of processes. An `every` task first runs when the server starts, a cron task at its first time. A slot missed while the server was down, or while the task still ran, runs once, as soon as it can, not once per missed slot.
+* `c.Enqueue(name, params)`, which queues a run and returns its ref. Its params are checked against the task's, and it writes through `c.DB()`, so inside `lux.Tx` the run is queued only if the transaction commits.
+* the viewer's Run.
+* `bin/app task <name> [json params]`, which runs it in the foreground and prints its output; `app.RunTask(ctx, name, params)` does the same from Go, e.g. in a test.
+
+A task never runs twice at a time, across processes: a run that comes due while the task runs waits for it.
+A serving process runs at most `tasks.workers` runs at a time, each in its own goroutine.
+A queued run goes to whichever serving process claims it first, so a run must not need a file only one machine has.
+On SIGTERM a process cancels its runs and gives them 10 seconds, then records them `interrupted`; the runs of a process that died are marked `interrupted` by another one once their heartbeat is a minute old.
+
+Every run is a row of `lux_task_runs`, which Migrate creates: `ref`, `task`, `trigger` (`schedule`, `manual`, `enqueue`, `retry`, `cli`), `status` (`queued`, `running`, `ok`, `failed`, `timeout`, `interrupted`, `canceled`), `params`, `attempt`, `due_at`, `started_at`, `ended_at`, `beat_at`, `host`, `creator_ref`, `error`, `output` (the first 256 KB) and `created_at`.
+A running run writes its output and its heartbeat every 5 seconds.
+Runs that ended more than `tasks.keep` ago are deleted hourly, except each task's latest.
+Wake-ups and cancels go out through `pg_notify('lux_tasks', ...)`, which `Listen` hands to the runner.
+
+### Task logs
+
+Every run's output is also appended to `<tasks.log_dir>/<task>.log`, by default `log/tasks/<task>.log`, which dboss ingests with the app's other files under `./log` (as `tasks/<task>.log`).
+A run is one block, its start line and then each line indented, so dboss folds a run into one row and grades it an error when it failed:
+
+```
+2026-11-30T04:30:00Z verify-domains run=k3x9q0w2e8r7t6y5 schedule start
+  04:30:00 checked 12 domains
+  04:30:02 ok 2.1s
+```
+
+lux opens a file once and only appends to it, because dboss cuts a file's ingested head in place; it never rotates them.
+The viewer reads a run's output from the database, never from the file.
+
+### Viewer
+
+The users in `admin_emails` manage the tasks at `tasks.path`:
+
+| path | |
+| --- | --- |
+| `GET /lux/tasks` | every task with its schedule, last run (status, when, how long, error) and next run, a Run button, and the last 50 runs |
+| `GET /lux/tasks/<name>` | the task, Run now (with a JSON params field, filled with their zero values, when the task takes params) and its runs, 50 a page |
+| `POST /lux/tasks/<name>/run` | queues a run (trigger `manual`) and shows it |
+| `GET /lux/tasks/run/<ref>` | the run: trigger and who, attempt, times, host, params, error and output |
+| `POST /lux/tasks/run/<ref>/cancel` | cancels a queued run, or tells the process running it to cancel its ctx |
+
+A guest is sent to sign in (`auth.path` with `redirect_to`), any other user gets 403.
+A page showing a queued or running run reloads itself every 3 seconds; the pages are plain HTML without scripts, with one inline style that carries the CSP nonce.
+With `tasks.subdomain: tasks` the viewer answers only on that subdomain (`https://tasks.example.com/lux/tasks`) and is a 404 elsewhere; the admin's session must reach that host (`auth.cookie_domain`), or they sign in there.
+An app with tasks and no `admin_emails` logs a warning when it starts, since nobody can open the viewer.
+
 ## Helpers
 
 Subpackages for what most apps need next to the framework; none of them needs an `App`.
@@ -783,6 +875,7 @@ Subpackages for what most apps need next to the framework; none of them needs an
 | `lux/text` | `Lower`, `FirstNonEmpty`, `Cut` (at most n characters), `Truncate` (and `...`), `Int` (the leading integer, Ruby's `to_i`), `SplitList` (entries split on commas and whitespace, no blanks or duplicates), `NormalizeEmail` (lowercased, no whitespace), `PlainEmail` (one bare ASCII address, no display name, comment or quoting) |
 | `lux/link` | hosts: `BareHost` (no port, lowercased), `InDomains(host, domains)` (one of them or a subdomain), `SplitHost` (subdomain, registrable domain), `HostPort(host, port)`, `Port(url)`; `SafePath(v)` (a same-site path to redirect to, else `""`); `EscapeForm` (Rack's `escape`, space `+`), `EscapeURIComponent` (space `%20`); `WithQuery(base, pairs...)` (the non-blank `[2]string` pairs appended form-escaped); `FirstValues(url.Values)` |
 | `lux/locale` | `New(dir, def, reload)`: the `<topic>/<lang>.txt` or `.yaml` translations behind `c.T`, with `T(lang, key, args...)`, `Load()` and `Keys(topic, lang)` (see [Locale](#locale)) |
+| `lux/schedule` | `Parse(spec)` reads `every 10m` (`s`, `m`, `h` or `d`) or a five-field cron expression, the syntax of dboss `cron:` jobs; `Next(after)` is the next time, `Interval()` the interval of an `every` (see [Tasks](#tasks)) |
 | `lux/jwks` | `Set` (a JWKS document) and its `Signing()` keys by key id, `Key.PublicKey()` (RSA, EC P-256/384/521, a point off the curve refused) |
 
 An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and builds the `cdn.Store` value from it where it uploads.
@@ -846,6 +939,8 @@ Where each feature is used:
 | `c.Var`, `app.Before`, `c.Render` | `/about` (`views/main/about.haml` in `views/layouts/main.html`), `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
 | `Main`, `OnSeed`, `OnServe` | `main` and `boot`; `seed` is the `seed` command and runs on every start in development |
+| `Task`, `Logf`, bulk Bun delete | `app/code/tasks.go`: `purge-done` (daily, deletes old done todos and `Invalidate`s their lists) and `list-summary` (on demand, takes a `list_ref`) |
+| `admin_emails`, task viewer | the `development` section of `config/config.yaml`; open `/lux/tasks?uref=dev@example.com` |
 | Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 
 ## Development

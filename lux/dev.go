@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,7 +111,7 @@ func (a *App) startDev(c *Ctx, r *http.Request) {
 func (a *App) finishDev(c *Ctx, r *http.Request, status int, took time.Duration) {
 	rec := &devRecord{ID: c.dbg.id, Method: r.Method, Path: r.URL.RequestURI(), Status: status, MS: ms(took)}
 	if u := c.currentUser(); u != nil {
-		rec.User = reflect.ValueOf(u).Elem().FieldByIndex(a.users.s.byColumn["email"].index).String()
+		rec.User = a.users.email(u)
 	}
 	lines, lookups := c.dbg.finish()
 	for _, l := range lines {

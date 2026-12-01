@@ -9,6 +9,9 @@ default:
     ttl: 30m
   todo:
     max_per_list: 200
+development:
+  # the task viewer (/lux/tasks) admits these users; open it with ?uref=dev@example.com
+  admin_emails: [dev@example.com]
 production:
   host: https://todos.example.com
   auth:

@@ -167,7 +167,8 @@ func TestListenInvalidatesOtherProcess(t *testing.T) {
 	}
 }
 
-// waitListening waits until a session of this database has run LISTEN lux_cache.
+// waitListening waits until a session of this database has run LISTEN lux_cache, the last
+// channel Listen subscribes to.
 func waitListening(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for range 200 {

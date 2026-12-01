@@ -33,6 +33,7 @@ type Ctx struct {
 	group      *Group         // the group claiming the request host (App.hostGroup)
 	dbg        *debugLog      // the request's views and SQL while the verbose log is on
 	incl       *included      // shared by copies; what the exports name through Includes (short.go)
+	run        *runLog        // the task run c belongs to: c.Logf writes its output (task_log.go)
 }
 
 // setUser makes u the request's user, also as Var["current_user"].
