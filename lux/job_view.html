@@ -1,0 +1,123 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{{if .Refresh}}<meta http-equiv="refresh" content="3">{{end}}
+<title>{{.Title}} - {{.Host}}</title>
+<style nonce="{{.Nonce}}">
+:root { --fg: #1f2328; --muted: #59636e; --bg: #ffffff; --border: #d1d9e0; --code: #f6f8fa; --link: #0969da;
+  --ok: #1a7f37; --err: #cf222e; --run: #0969da; --warn: #9a6700; }
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #e6edf3; --muted: #9198a1; --bg: #0d1117; --border: #3d444d; --code: #151b23; --link: #4493f8;
+    --ok: #3fb950; --err: #f85149; --run: #4493f8; --warn: #d29922; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; border-bottom: 1px solid var(--border); }
+header a { color: var(--fg); }
+main { max-width: 1200px; margin: 0 auto; padding: 24px 24px 64px; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+h2 { font-size: 16px; margin: 32px 0 10px; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, textarea, .log { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: baseline; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+table.kv { width: auto; min-width: 420px; }
+table.kv th { width: 120px; }
+.muted, .crumbs { color: var(--muted); }
+.crumbs { margin: 0 0 6px; }
+.nowrap { white-space: nowrap; }
+.st { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; border: 1px solid currentColor; white-space: nowrap; }
+.st-d { color: var(--ok); }
+.st-f, .st-x { color: var(--err); }
+.st-r { color: var(--run); }
+.st-s { color: var(--muted); }
+form { margin: 0; }
+form.add { margin: 20px 0 0; display: grid; gap: 8px; max-width: 640px; }
+textarea { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--code); color: var(--fg); }
+button { font: inherit; font-size: 13px; line-height: 20px; padding: 1px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--code); color: var(--fg); cursor: pointer; }
+button:hover { border-color: var(--link); }
+.log { background: var(--code); border: 1px solid var(--border); border-radius: 6px; padding: 8px 0; max-height: 640px; overflow-y: auto; }
+.log div { display: flex; gap: 12px; padding: 0 14px; }
+.log .time { flex: none; width: 64px; color: var(--muted); }
+.log .text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .job { color: var(--muted); }
+.log .failed { color: var(--err); }
+</style>
+</head>
+<body>
+<header><a href="{{.Base}}"><b>{{.Host}}</b> jobs</a><span class="muted">{{.User}}</span></header>
+<main>
+{{if eq .View "overview"}}{{template "overview" .}}{{else}}{{template "job" .}}{{end}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "status"}}{{if .StatusSID}}<span class="st st-{{.StatusSID}}">{{.StatusText}}</span>{{else}}<span class="muted">-</span>{{end}}{{end}}
+
+{{define "overview"}}
+<h1>Jobs</h1>
+<table>
+<thead><tr><th>Job</th><th>Schedule</th><th>Timeout</th><th>Last run</th><th>Next run</th><th>Status</th><th>Response</th><th></th></tr></thead>
+<tbody>
+{{range .Jobs}}
+<tr>
+<td><a href="{{$.Base}}/{{.Name}}"><b>{{.Name}}</b></a></td>
+<td class="nowrap">{{.ScheduleText}}</td>
+<td>{{dur .Timeout}}</td>
+<td class="nowrap"{{if not .Last.IsZero}} title="{{when .Last}}"{{end}}>{{.LastText}}</td>
+<td class="nowrap"{{if not .Next.IsZero}} title="{{when .Next}}"{{end}}>{{.NextText}}</td>
+<td>{{template "status" .}}</td>
+<td>{{.Response}}</td>
+<td>{{if not .Example}}<form method="post" action="{{$.Base}}/{{.Name}}/add"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><button>Run</button></form>{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+<h2>Recent log <span class="muted">(last 100 lines)</span></h2>
+{{template "log" .}}
+{{end}}
+
+{{define "log"}}
+{{if .Log}}
+<div class="log">
+{{range .Log}}<div{{if .Failed}} class="failed"{{end}}><span class="time"{{if not .At.IsZero}} title="{{when .At}}"{{end}}>{{ago .At}}</span><span class="text">{{if not $.Job}}<span class="job">[{{.Job}}]</span> {{end}}{{.Text}}</span></div>
+{{end}}
+</div>
+{{else}}
+<p class="muted">{{if .LogFile}}No log lines yet in <code>{{.LogFile}}</code>.{{else}}The job log is off (jobs.log).{{end}}</p>
+{{end}}
+{{end}}
+
+{{define "job"}}
+{{with .Job}}
+<p class="crumbs"><a href="{{$.Base}}">Jobs</a> /</p>
+<h1>{{.Name}}</h1>
+<table class="kv">
+<tr><th>Schedule</th><td>{{.ScheduleText}}</td></tr>
+<tr><th>Timeout</th><td>{{dur .Timeout}}</td></tr>
+<tr><th>Attempts</th><td>{{.Retries}}</td></tr>
+{{if .Rec}}
+<tr><th>Status</th><td>{{template "status" .}}</td></tr>
+<tr><th>Last run</th><td>{{.LastText}}{{if not .Last.IsZero}} <span class="muted">{{when .Last}}</span>{{end}}</td></tr>
+<tr><th>Next run</th><td>{{.NextText}}{{if not .Next.IsZero}} <span class="muted">{{when .Next}}</span>{{end}}</td></tr>
+<tr><th>Response</th><td><code>{{.Response}}</code></td></tr>
+<tr><th>Retry count</th><td>{{.Rec.RetryCount}}</td></tr>
+{{else}}
+<tr><td colspan="2" class="muted">No row in lux_jobs: the job has not been added yet.</td></tr>
+{{end}}
+</table>
+<form class="add" method="post" action="{{$.Base}}/{{.Name}}/add">
+<input type="hidden" name="_csrf" value="{{$.CSRF}}">
+{{if .Example}}<label for="opts" class="muted">Opts (JSON)</label><textarea id="opts" name="opts" rows="6">{{.Example}}</textarea>{{end}}
+<div><button>Add to queue</button></div>
+</form>
+{{end}}
+<h2>Log <span class="muted">(last 1000 lines{{if .LogFile}} of <code>{{.LogFile}}</code>{{end}})</span></h2>
+{{template "log" .}}
+{{end}}

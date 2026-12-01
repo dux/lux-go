@@ -10,7 +10,7 @@ default:
   todo:
     max_per_list: 200
 development:
-  # the task viewer (/lux/tasks) admits these users; open it with ?uref=dev@example.com
+  # the job viewer (/lux/jobs) admits these users; open it with ?uref=dev@example.com
   admin_emails: [dev@example.com]
 production:
   host: https://todos.example.com

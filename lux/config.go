@@ -68,15 +68,13 @@ type Config struct {
 	// ExceptionsLog gets one JSON line per 500 in dboss's exceptions format; "" = off
 	ExceptionsLog string `yaml:"exceptions_log"`
 	// AdminEmails are the users c.Admin is true for, matched case-insensitively: they may open
-	// the task viewer
+	// the job viewer
 	AdminEmails []string `yaml:"admin_emails"`
-	Tasks       struct {
-		Path      string        `yaml:"path"`      // the task viewer; "" = none
-		Subdomain string        `yaml:"subdomain"` // the viewer answers only on <subdomain>.<host>; "" = every host
-		LogDir    string        `yaml:"log_dir"`   // <log_dir>/<task>.log gets every run's output; "" = off
-		Workers   int           `yaml:"workers"`   // runs at once in one serving process
-		Keep      time.Duration `yaml:"keep"`      // ended runs older than this are deleted, but each task's latest
-	} `yaml:"tasks"`
+	Jobs        struct {
+		Path      string `yaml:"path"`      // the job viewer; "" = none
+		Subdomain string `yaml:"subdomain"` // the viewer answers only on <subdomain>.<host>; "" = every host
+		Log       string `yaml:"log"`       // the job log; "" = off
+	} `yaml:"jobs"`
 }
 
 // defaultConfig is merged under the file's default section, so an explicit ~ clears a default.
@@ -107,11 +105,9 @@ locale:
 mail:
   smtp:
     port: 587
-tasks:
-  path: /lux/tasks
-  log_dir: log/tasks
-  workers: 4
-  keep: 336h
+jobs:
+  path: /lux/jobs
+  log: log/lux_job.log
 `
 
 func (c *Config) luxConfig() *Config { return c }
@@ -281,14 +277,8 @@ func (c *Config) check() error {
 	} else if c.Mail.SMTP.Host != "" {
 		errs = append(errs, errors.New("config: mail.from is required with mail.smtp.host"))
 	}
-	if p := c.Tasks.Path; p != "" && (!strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/")) {
-		errs = append(errs, fmt.Errorf("config: tasks.path must start with / and not end with one, got %q", p))
-	}
-	if c.Tasks.Workers < 1 {
-		errs = append(errs, errors.New("config: tasks.workers must be at least 1"))
-	}
-	if c.Tasks.Keep <= 0 {
-		errs = append(errs, errors.New("config: tasks.keep must be a positive duration"))
+	if p := c.Jobs.Path; p != "" && (!strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/")) {
+		errs = append(errs, fmt.Errorf("config: jobs.path must start with / and not end with one, got %q", p))
 	}
 	return errors.Join(errs...)
 }

@@ -171,7 +171,7 @@ func (a *App) newException(c *Ctx, err error) *exception {
 	return ex
 }
 
-// newExceptionAt is err as an exception of route (a request's route, "task <name>"): its
+// newExceptionAt is err as an exception of route (a request's route, "job <name>"): its
 // fingerprint and the request-free part of its log line.
 func newExceptionAt(route string, err error) *exception {
 	ex := &exception{err: err, route: route}

@@ -334,7 +334,7 @@ func boot() (*lux.App, error) {
 
 	registerActions(app)
 	registerRoutes(app)
-	registerTasks(app)
+	registerJobs(app)
 
 	app.OnSeed(seed)
 	// development seeds on every start, so `bin/example` opens a working app

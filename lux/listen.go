@@ -11,7 +11,7 @@ const notifyChannel = "lux_cache"
 
 // Listen drops cached exports that other processes changed, from LISTEN lux_cache notifications,
 // delivers published stream messages (LISTEN lux_stream) to this process's open streams and
-// hands task wake-ups and cancels (LISTEN lux_tasks) to the task runner, until ctx ends. Run
+// hands job wake-ups (LISTEN lux_jobs) to the job runner, until ctx ends. Run
 // starts it; tests call it directly. After a lost connection it clears the whole cache and tells
 // every stream to resync, since notifications may have been missed.
 func (a *App) Listen(ctx context.Context) {
@@ -40,7 +40,7 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 	if _, err := conn.Exec(ctx, "LISTEN "+streamNotify); err != nil {
 		return err
 	}
-	if _, err := conn.Exec(ctx, "LISTEN "+taskNotify); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN "+jobNotify); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
@@ -61,8 +61,8 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 			a.streams.deliver(n.Payload)
 			continue
 		}
-		if n.Channel == taskNotify {
-			a.taskNotified(n.Payload)
+		if n.Channel == jobNotify {
+			a.jobNotified()
 			continue
 		}
 		if name, ref, ok := strings.Cut(n.Payload, "/"); ok {

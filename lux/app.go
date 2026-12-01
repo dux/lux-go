@@ -75,11 +75,10 @@ type App struct {
 
 	onMigrate, onSeed, onServe []Hook // OnMigrate, OnSeed, OnServe
 
-	tasks     map[string]*task // Task, by name
-	taskOrder []string         // task names in registration order
-	runner    atomic.Pointer[taskRunner]
-	runnerMu  sync.Mutex
-	taskFiles taskFiles // the open <tasks.log_dir>/<task>.log files
+	jobs     map[string]*job // Job, by name
+	jobOrder []string        // job names in registration order
+	runner   atomic.Pointer[jobRunner]
+	jobLog   jobLogFile // jobs.log
 
 	mu      sync.Mutex
 	started bool
@@ -159,13 +158,13 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 // lux.Tx.
 func (a *App) DB() *bun.DB { return a.db }
 
-// Close waits for background mail sends and stops the task runner (its running tasks get
-// 10 seconds), then closes the database and the cache store; Run does it on shutdown.
+// Close waits for background mail sends and stops the job runner after the job in flight, then
+// closes the database and the cache store; Run does it on shutdown.
 func (a *App) Close() {
 	a.endStreams()
-	a.stopTasks()
+	a.stopJobs()
 	a.mailWG.Wait()
-	a.taskFiles.close()
+	a.jobLog.close()
 	_ = a.db.Close()
 	a.pool.Close()
 	a.closeAppCache()
@@ -230,8 +229,8 @@ func (a *App) Handler() http.Handler {
 	if a.Config.Auth.Path != "" {
 		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}
-	if len(a.tasks) > 0 && a.Config.Tasks.Path != "" {
-		a.registerTaskViewer()
+	if len(a.jobs) > 0 && a.Config.Jobs.Path != "" {
+		a.registerJobViewer()
 	}
 	if a.Config.Static != "" {
 		if a.groups != nil {
@@ -369,13 +368,13 @@ func (w *missWriter) Write(b []byte) (int, error) {
 }
 
 // Migrate creates missing tables, columns and indexes for every registered model, lux_kv (see
-// KV) and lux_task_runs (see Task), then runs the OnMigrate steps.
+// KV) and lux_jobs (see Job), then runs the OnMigrate steps.
 func (a *App) Migrate(ctx context.Context) error {
 	if err := migrateKV(ctx, a.pool); err != nil {
 		return fmt.Errorf("lux: migrate lux_kv: %w", err)
 	}
-	if err := migrateTasks(ctx, a.pool); err != nil {
-		return fmt.Errorf("lux: migrate lux_task_runs: %w", err)
+	if err := migrateJobs(ctx, a.pool); err != nil {
+		return fmt.Errorf("lux: migrate lux_jobs: %w", err)
 	}
 	for _, s := range a.models {
 		if err := migrate(ctx, a.pool, s); err != nil {
@@ -396,7 +395,7 @@ const (
 )
 
 // Run loads the views and locales in production, migrates (when db.migrate), runs the OnServe
-// hooks, starts the task runner, listens for cache invalidations and serves until SIGINT or
+// hooks, starts the job runner, listens for cache invalidations and serves until SIGINT or
 // SIGTERM, then shuts down gracefully.
 func (a *App) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -415,7 +414,7 @@ func (a *App) Run() error {
 	if err := a.runHooks(ctx, a.onServe); err != nil {
 		return err
 	}
-	a.startTasks()
+	a.startJobs()
 	srv := &http.Server{
 		Addr:              a.Config.Listen,
 		Handler:           a.Handler(),
