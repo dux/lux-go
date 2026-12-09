@@ -28,6 +28,25 @@ func Cut(s string, n int) string {
 	return s
 }
 
+// Slug is s lowercased, every run of characters other than a-z and 0-9 as one "-", none at the
+// ends: "GTA 5: Online" is "gta-5-online".
+func Slug(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			dash = false
+		} else {
+			dash = true
+		}
+	}
+	return b.String()
+}
+
 // Truncate is s cut to at most n characters plus "..." when it was longer (Ruby's String#trim).
 func Truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {

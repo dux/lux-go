@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dux/lux-go/lux/text"
 )
 
 // Message is one HTML mail.
@@ -181,29 +183,12 @@ func (a *App) writeMail(m *builtMail) error {
 	return nil
 }
 
-// mailSlug is the subject lowercased, runs of other characters than a-z and 0-9 as one "-",
-// at most 50 bytes.
+// mailSlug is the subject's text.Slug cut to 50 bytes, "mail" when it has none.
 func mailSlug(subject string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(subject) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			b.WriteRune(r)
-			dash = false
-			if b.Len() >= 50 {
-				break
-			}
-		} else {
-			dash = true
-		}
+	if s := strings.TrimRight(text.Cut(text.Slug(subject), 50), "-"); s != "" {
+		return s
 	}
-	if b.Len() == 0 {
-		return "mail"
-	}
-	return b.String()
+	return "mail"
 }
 
 func (a *App) smtpMail(ctx context.Context, m *builtMail) error {

@@ -42,3 +42,11 @@ func TestEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestSlug(t *testing.T) {
+	for s, want := range map[string]string{"GTA 5: Online": "gta-5-online", "  --Half-Life 2!! ": "half-life-2", "Pokémon": "pok-mon", "日本": ""} {
+		if got := Slug(s); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
