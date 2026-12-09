@@ -84,7 +84,7 @@ func (a *App) guide(base string) string {
 	for _, c := range errorCodes {
 		line("  * `%s` (%d) - %s", c.code, c.status, c.desc)
 	}
-	line("* Every object has a `ref`. Lists carry short exports; `show`, `create` and `update` return full ones. `include` holds the shorts the answer's objects point to, as `{model: {ref: short}}`.")
+	line("* Every object has a `ref`. Lists carry short exports; `show`, `create` and `update` return full ones. Related objects an item shows of its own come inline (`\"users\": [{...}]`); `include` holds the shorts of what the answer's objects name by ref, as `{model: {ref: short}}`.")
 	line("* `list` actions return `{\"items\": [...], \"next\": \"...\"}`, newest first; pass `next` as `cursor` for the following page, until `next` is null.")
 	line("* `update` takes the `updated_at` you last read: when the object changed since, it fails with `conflict` instead of overwriting the other change.")
 	line("")

@@ -115,8 +115,8 @@ func streamPayload(m streamMsg) (string, error) {
 // ChangeNotifier is optional: the stream channels told when the object is written (the channel
 // of its space, of its board). After a create, update or delete through lux commits, each of
 // them, from the stored row as well as the new one, gets
-// {"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}: the object and what the
-// write dropped through Invalidates. A client refetches what it shows of those
+// {"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}: the object, what the
+// write dropped through Invalidates and what it announces (Announcer). A client refetches what it shows of those
 // (<model>/shorts checks Read), so the keys carry no data. Writes done with plain Bun or SQL
 // tell nobody.
 type ChangeNotifier interface {

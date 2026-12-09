@@ -142,19 +142,25 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 					return nil, err
 				}
 				scope := s.newObject().(Scoper)
-				objs, next, err := page(c, s, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery { return scope.Scope(c, q) })
+				refs, next, err := pageRefs(c, s, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery { return scope.Scope(c, q) })
 				if err != nil {
 					return nil, err
 				}
-				items := make([]any, 0, len(objs))
-				for _, obj := range objs {
-					v, err := Short(c, obj)
-					if err != nil {
-						return nil, err
-					}
-					items = append(items, v)
+				objs, err := s.load(c, refs)
+				if err != nil {
+					return nil, err
 				}
-				return newListPage(items, next), nil
+				items := make([]any, 0, len(refs))
+				for _, ref := range refs {
+					if obj := objs[ref]; obj != nil {
+						v, err := shape(c, obj, false)
+						if err != nil {
+							return nil, err
+						}
+						items = append(items, v)
+					}
+				}
+				return newListPage(items, next), c.embed(s, items)
 			},
 		})
 	}

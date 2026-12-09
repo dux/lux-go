@@ -307,11 +307,11 @@ func debugExport[T any, PT interface {
 	if err != nil {
 		return nil, err
 	}
-	short, err := obj.Short(c)
+	short, err := lux.Short(c, obj)
 	if err != nil {
 		return nil, err
 	}
-	full, err := obj.Full(c)
+	full, err := lux.Full(c, obj)
 	if err != nil {
 		return nil, err
 	}

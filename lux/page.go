@@ -49,9 +49,43 @@ func Page[T any, PT interface {
 	return typed[T, PT](objs), next, nil
 }
 
-// page is keyset pagination on (created_at, ref) descending, so pages stay stable while rows are
-// added.
-func page(c *Ctx, s *schema, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]Model, string, error) {
+// PageRefs is Page selecting only the refs: the same filter, order and cursor, for a list that
+// answers through ShortsOf (the row and export caches) instead of scanning whole rows.
+func PageRefs[T any, PT interface {
+	*T
+	Model
+}](c *Ctx, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]string, string, error) {
+	return pageRefs(c, schemaOf[T](c.App), limit, cursor, filter)
+}
+
+// pageRefs is page selecting only the refs.
+func pageRefs(c *Ctx, s *schema, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]string, string, error) {
+	limit, at, after, err := pageArgs(limit, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	var rows []struct {
+		Ref       string    `bun:"ref"`
+		CreatedAt time.Time `bun:"created_at"`
+	}
+	q := c.DB().NewSelect().Model(s.newObject()).Column("ref", "created_at")
+	if err := pageQuery(q, filter, at, after, limit).Scan(c.Context(), &rows); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = encodeCursor(rows[limit-1].CreatedAt, rows[limit-1].Ref)
+	}
+	refs := make([]string, len(rows))
+	for i, r := range rows {
+		refs[i] = r.Ref
+	}
+	return refs, next, nil
+}
+
+// pageArgs reads a page's limit (default 50, at most 100) and cursor.
+func pageArgs(limit int, cursor string) (int, time.Time, string, error) {
 	if limit <= 0 {
 		limit = defaultPageLimit
 	}
@@ -61,17 +95,32 @@ func page(c *Ctx, s *schema, limit int, cursor string, filter func(*bun.SelectQu
 	if cursor != "" {
 		var ok bool
 		if at, after, ok = decodeCursor(cursor); !ok {
-			return nil, "", InvalidField("cursor", "is invalid")
+			return 0, at, "", InvalidField("cursor", "is invalid")
 		}
 	}
+	return limit, at, after, nil
+}
+
+// pageQuery adds the filter, the cursor condition, the order and one row more than a page.
+func pageQuery(q *bun.SelectQuery, filter func(*bun.SelectQuery) *bun.SelectQuery, at time.Time, after string, limit int) *bun.SelectQuery {
+	if filter != nil {
+		q = filter(q)
+	}
+	if after != "" {
+		q = q.Where("(?TableAlias.created_at, ?TableAlias.ref) < (?, ?)", at, after)
+	}
+	return q.OrderExpr("?TableAlias.created_at DESC, ?TableAlias.ref DESC").Limit(int64(limit + 1))
+}
+
+// page is keyset pagination on (created_at, ref) descending, so pages stay stable while rows are
+// added.
+func page(c *Ctx, s *schema, limit int, cursor string, filter func(*bun.SelectQuery) *bun.SelectQuery) ([]Model, string, error) {
+	limit, at, after, err := pageArgs(limit, cursor)
+	if err != nil {
+		return nil, "", err
+	}
 	objs, err := selectModels(c.Context(), c.DB(), s, func(q *bun.SelectQuery) *bun.SelectQuery {
-		if filter != nil {
-			q = filter(q)
-		}
-		if after != "" {
-			q = q.Where("(?TableAlias.created_at, ?TableAlias.ref) < (?, ?)", at, after)
-		}
-		return q.OrderExpr("?TableAlias.created_at DESC, ?TableAlias.ref DESC").Limit(int64(limit + 1))
+		return pageQuery(q, filter, at, after, limit)
 	})
 	if err != nil {
 		return nil, "", err

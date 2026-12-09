@@ -9,10 +9,12 @@ type txState struct {
 	changes *[]change // shared with nested transactions; the outermost one applies them
 }
 
-// change is one written object whose cache entries drop when the outermost transaction ends.
+// change is one written object whose cache entries drop when the outermost transaction ends;
+// a touched one (Touch) drops only its cached row.
 type change struct {
 	name, ref string
 	obj       Model // nil when the write had no object in memory
+	touch     bool
 }
 
 // DB is what queries on c run on: the transaction inside lux.Tx, else the app's database.
@@ -66,7 +68,11 @@ func Tx(c *Ctx, fn func(c *Ctx) error) error {
 		// Exports built inside the transaction may hold its uncommitted state, so the written
 		// objects drop after a commit and after a rollback alike.
 		for _, ch := range *changes {
-			c.App.dropCached(ch.name, ch.ref)
+			if ch.touch {
+				c.App.rows.Delete(rowKey(ch.name, ch.ref))
+			} else {
+				c.App.dropCached(ch.name, ch.ref)
+			}
 		}
 		if committed {
 			epoch := c.App.rows.Epoch()

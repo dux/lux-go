@@ -93,42 +93,70 @@ var invalidatorType = reflect.TypeFor[Invalidator]()
 // isInvalidator: the model's objects name others in Invalidates.
 func (s *schema) isInvalidator() bool { return reflect.PointerTo(s.typ).Implements(invalidatorType) }
 
+// Announcer is optional on a model whose writes announce more than they drop: the "changed"
+// frames of a write (ChangeNotifier) carry the keys Announces names, of the new object and the
+// stored row and of each object the write drops on its way (Invalidates), without dropping
+// their cache entries. A task names its space, whose pages list the task, though no cached
+// space export holds task data.
+type Announcer interface {
+	Announces() []Key
+}
+
+var announcerType = reflect.TypeFor[Announcer]()
+
+// isAnnouncer: the model's objects name others in Announces.
+func (s *schema) isAnnouncer() bool { return reflect.PointerTo(s.typ).Implements(announcerType) }
+
 // cascade adds to keys, transitively, what each named object's own Invalidates names, reading
-// from db only the objects whose model is an Invalidator. Objects with no row add nothing.
-func (a *App) cascade(ctx context.Context, db bun.IDB, keys []change) ([]change, error) {
+// from db only the objects whose model is an Invalidator or an Announcer, and returns besides
+// what the objects it read announce. Objects with no row add nothing.
+func (a *App) cascade(ctx context.Context, db bun.IDB, keys []change) (dropped, announced []change, err error) {
 	for i := 0; i < len(keys); i++ {
 		s := a.byName[keys[i].name]
-		if !s.isInvalidator() {
+		if !s.isInvalidator() && !s.isAnnouncer() {
 			continue
 		}
 		obj, err := loadOne(ctx, db, s, "ref = ?", keys[i].ref)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if obj != nil {
 			keys = mergeKeys(keys, a.invalidatedBy(obj))
+			announced = mergeKeys(announced, a.announcedBy(obj))
 		}
 	}
-	return keys, nil
+	return keys, announced, nil
 }
 
-// Key names one object of model T by ref, for Invalidates and Includes.
+// Key names one object of model T by ref, for Invalidates, Announces and Includes.
 type Key struct {
 	typ reflect.Type
 	ref string
 }
 
-// KeyOf is the T with ref, for Invalidates and Includes.
+// KeyOf is the T with ref, for Invalidates, Announces and Includes.
 func KeyOf[T any](ref string) Key { return Key{typ: reflect.TypeFor[T](), ref: ref} }
 
 // invalidatedBy is what obj's Invalidates names, deduplicated; refs that cannot exist are skipped.
 func (a *App) invalidatedBy(obj Model) []change {
-	inv, ok := obj.(Invalidator)
-	if !ok {
-		return nil
+	if inv, ok := obj.(Invalidator); ok {
+		return a.changes(inv.Invalidates())
 	}
+	return nil
+}
+
+// announcedBy is what obj's Announces names (see invalidatedBy).
+func (a *App) announcedBy(obj Model) []change {
+	if ann, ok := obj.(Announcer); ok {
+		return a.changes(ann.Announces())
+	}
+	return nil
+}
+
+// changes is keys as changes, deduplicated; refs that cannot exist are skipped.
+func (a *App) changes(keys []Key) []change {
 	var out []change
-	for _, k := range inv.Invalidates() {
+	for _, k := range keys {
 		if !refPattern.MatchString(k.ref) {
 			continue
 		}

@@ -466,9 +466,14 @@ func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bo
 		}
 		return nil, NotFound(s.name + " not found")
 	}
-	if keys, err = c.App.cascade(ctx, tx, keys); err != nil {
+	keys, announced, err := c.App.cascade(ctx, tx, keys)
+	if err != nil {
 		return nil, err
 	}
+	if old != nil {
+		announced = mergeKeys(announced, c.App.announcedBy(old))
+	}
+	announced = mergeKeys(announced, c.App.announcedBy(obj))
 	if op != Create {
 		if _, err := tx.ExecContext(ctx, "SELECT pg_notify(?, ?)", notifyChannel, s.name+"/"+ref); err != nil {
 			return nil, err
@@ -479,7 +484,7 @@ func (c *Ctx) exec(s *schema, ref string, obj, old Model, op Action, conflict bo
 			return nil, err
 		}
 	}
-	if err := notifyChanged(ctx, tx, s.name, ref, obj, old, keys); err != nil {
+	if err := notifyChanged(ctx, tx, s.name, ref, obj, old, mergeKeys(append([]change{}, keys...), announced)); err != nil {
 		return nil, err
 	}
 	return keys, nil
@@ -534,7 +539,7 @@ func Invalidate[T any, PT interface {
 	Model
 }](app *App, ref string) error {
 	ctx := context.Background()
-	keys, err := app.cascade(ctx, app.db, []change{{name: schemaOf[T](app).name, ref: ref}})
+	keys, _, err := app.cascade(ctx, app.db, []change{{name: schemaOf[T](app).name, ref: ref}})
 	if err != nil {
 		return err
 	}
@@ -543,6 +548,47 @@ func Invalidate[T any, PT interface {
 			return err
 		}
 		app.dropCached(k.name, k.ref)
+	}
+	return nil
+}
+
+// touchPrefix marks a lux_cache notification that drops only a cached row (Touch).
+const touchPrefix = "touch:"
+
+// Touch sets updated_at of the T rows with refs to now, as Ruby's touch does, and drops their
+// cached rows in every process once c's transaction, if any, ends, so an object loaded after it
+// saves without a conflict. Their cached exports stay: touch what a write moves up a list ordered
+// by updated_at (the space of a changed board) and whose exports hold nothing of updated_at;
+// what an export holds of the write drops through Invalidates.
+func Touch[T any, PT interface {
+	*T
+	Model
+}](c *Ctx, refs ...string) error {
+	s := schemaOf[T](c.App)
+	seen := map[string]bool{}
+	var valid []string
+	for _, ref := range refs {
+		if refPattern.MatchString(ref) && !seen[ref] {
+			seen[ref] = true
+			valid = append(valid, ref)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	ctx := c.Context()
+	if _, err := c.DB().NewUpdate().Table(s.table).Set("updated_at = ?", now()).Where("ref IN (?)", bun.List(valid)).Exec(ctx); err != nil {
+		return err
+	}
+	for _, ref := range valid {
+		if _, err := c.DB().ExecContext(ctx, "SELECT pg_notify(?, ?)", notifyChannel, touchPrefix+s.name+"/"+ref); err != nil {
+			return err
+		}
+		if c.tx != nil {
+			*c.tx.changes = append(*c.tx.changes, change{name: s.name, ref: ref, touch: true})
+		} else {
+			c.App.rows.Delete(rowKey(s.name, ref))
+		}
 	}
 	return nil
 }

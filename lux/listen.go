@@ -65,7 +65,11 @@ func (a *App) listen(ctx context.Context, reconnect bool) error {
 			a.jobNotified()
 			continue
 		}
-		if name, ref, ok := strings.Cut(n.Payload, "/"); ok {
+		if key, ok := strings.CutPrefix(n.Payload, touchPrefix); ok {
+			if name, ref, ok := strings.Cut(key, "/"); ok {
+				a.rows.Delete(rowKey(name, ref))
+			}
+		} else if name, ref, ok := strings.Cut(n.Payload, "/"); ok {
 			a.dropCached(name, ref)
 		}
 	}

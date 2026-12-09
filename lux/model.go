@@ -44,16 +44,11 @@ func (r *Record) AfterScanRow(ctx context.Context) error {
 	return nil
 }
 
-// Model is a struct that embeds lux.Record, exports itself in two shapes and has a policy. The
-// struct is the row: it stays on the server.
+// Model is a struct that embeds lux.Record and has a policy. The struct is the row: it stays on
+// the server. It exports itself as a Shaper (Short and Full, built on every call) or as an
+// Exporter (Export, cached per object); Register refuses a model that is neither.
 type Model interface {
 	record() *Record
-	// Short is the object as a list item, JSON-encodable Go data: plain values and the refs of
-	// what it points to, the same for every viewer. Lists and the include map carry it.
-	Short(c *Ctx) (any, error)
-	// Full is the object on its own (show, create, update): the short plus its long fields and
-	// the shorts of the children it lists. Wrap costly parts in lux.Cached.
-	Full(c *Ctx) (any, error)
 	Can(c *Ctx, a Action) error
 }
 
@@ -168,6 +163,11 @@ func Register[T any, PT interface {
 	app.models = append(app.models, s)
 	app.byName[name] = s
 	app.byType[typ] = s
+	if _, ok := s.newObject().(Exporter); !ok {
+		if _, ok := s.newObject().(Shaper); !ok {
+			panic(fmt.Sprintf("lux: %s needs Short and Full (lux.Shaper) or Export and ShortKeys (lux.Exporter)", typ.Name()))
+		}
+	}
 	s.load = func(c *Ctx, refs []string) (map[string]Model, error) {
 		objs, err := Load[T, PT](c, refs)
 		out := make(map[string]Model, len(objs))

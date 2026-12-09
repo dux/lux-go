@@ -207,6 +207,7 @@ lux adds `lux.Find[T](c, ref)` and `lux.FindBy[T](c, column, value)` (through th
 `c.Create` sets `creator_ref` (unless a system context preset it) and `updater_ref` to `c.UserRef()`; `c.Update` sets `updater_ref` when `c` has a user, so a system job keeps the last one.
 `c.Update` needs a loaded object: it only writes when the row's `updated_at` still matches, else it fails with a 409 `conflict`.
 A write done with plain Bun (bulk `NewUpdate`, `NewDelete`) skips all that: call `lux.Invalidate[T](app, ref)` for each changed row (it cascades through `T`'s `Invalidates` like a write), or for each object whose `lux.Cached` entries hold those rows.
+`lux.Touch[T](c, refs...)` is Ruby's touch: it sets `updated_at` of those rows to now (moving them up a list ordered by it) and drops only their cached rows, in every process once the transaction ends, so an object loaded after it saves without a conflict; their cached exports stay, so touch objects whose exports hold nothing of `updated_at`.
 `lux.LoadOne[T](c, ref)` (through `lux.Load`, no policy: the caller checks access), `lux.FindFor[T](c, ref, action)` (the Read policy, then `action`) and the generated show, update and delete also answer 404 for a soft-deleted row: one whose model implements `lux.SoftDeleter` (`Deleted() bool`) and returns true.
 
 Each `c.Create`, `c.Update` and `c.Delete` runs in its own transaction (a savepoint inside `lux.Tx`): the policy, the stored row of an update read `FOR UPDATE`, `CanSet`, then the hooks around the statement.
@@ -259,6 +260,7 @@ Cache entries of the objects written inside drop when the outer transaction ends
 `lux.Reorder[T](c, refs, column)` writes each ref's index in `refs` to `T`'s int `column` (a drag-to-reorder list) in one transaction: every row must pass `FindFor(Update)`, so one the caller may not change refuses the whole order, and rows already in place are not written.
 
 `lux.Page[T](c, limit, cursor, func(q *bun.SelectQuery) *bun.SelectQuery)` returns one page, newest first, and the next cursor; the function adds the filters (`nil` = every row).
+`lux.PageRefs[T](c, limit, cursor, filter)` is the same page selecting only the refs and the next cursor: a list answers `lux.ShortsOf[T](c, refs)` from it, so rows and exports come from the caches.
 
 `lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables: page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
 A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access check.
@@ -339,15 +341,38 @@ Every store implements the `cache.Store` interface (`Get`, `GetMulti`, `Set`, `S
 ## Exports
 
 A model has three shapes: the row (the Go struct, which stays on the server), the short export and the full export.
-`Short(c) (any, error)` is the object as a list item, plain Go data that lux encodes as JSON: plain values and the refs of what it points to, the same for every viewer.
-`Full(c) (any, error)` is the object on its own (show, create, update): the short plus its long fields and the shorts of the children it lists.
-Exports are built on every call; wrap costly parts in `lux.Cached`.
+The short is the object as a list item, the full the object on its own (show, create, update): plain Go data that lux encodes as JSON, the same for every viewer.
+A model builds them one of two ways.
 
-Call them through `lux.Short(c, obj)`, `lux.Full(c, obj)` and `lux.ShortList(c, items)` (never nil, so an empty slice encodes as `[]`), which also record what the object's optional `Includes() []lux.Key` names: the objects a client needs, as shorts, to show this one (a task its board and status, `lux.KeyOf[Board](t.BoardRef)`).
+* `lux.Shaper`: `Short(c) (any, error)` and `Full(c) (any, error)`, built on every call; wrap costly parts in `lux.Cached`.
+* `lux.Exporter`: `Export(c) (map[string]any, error)` builds the full export once per object, and lux caches it as the entry `<model>/export` on the object (see `lux.Cached` below: the object's writes drop it, and so do those of every object whose `Invalidates` reaches it).
+  `ShortKeys() []string` names the keys of it the short keeps (nil: all of it); the optional `InlineKeys() []string` (`lux.Inliner`) names the inline export, the smallest shape other exports embed (a user's name and avatar), which is the short without it.
+  `Export` runs as system on a context that outlives the request, holds nothing that depends on the viewer, and names related objects by ref.
+
+```go
+func (t *Task) Export(c *lux.Ctx) (map[string]any, error) {
+	return map[string]any{"ref": t.Ref, "name": t.Name, "description": t.Description,
+		"board_ref": t.BoardRef, "creator_ref": t.CreatorRef, "user_refs": t.UserRefs}, nil
+}
+func (*Task) ShortKeys() []string { return []string{"ref", "name", "board_ref", "creator_ref", "user_refs"} }
+func (*Task) Embeds() []lux.Embed {
+	return []lux.Embed{lux.EmbedOf[User]("creator_ref", "creator"), lux.EmbedOf[User]("user_refs", "users")}
+}
+```
+
+Call them through `lux.Short(c, obj)`, `lux.Full(c, obj)` and `lux.ShortList(c, items)` (never nil, so an empty slice encodes as `[]`).
+`lux.ShortsOf[Task](c, refs)` is the shorts of the objects with those refs, in their order, through the row cache: a list whose query selects only refs gets its rows and exports from the caches, and only the misses from the database; it checks no policy, so the query applies the viewer's `Scope`.
+
+`Embeds() []lux.Embed` (`lux.Embedder`) holds related objects inline: `lux.EmbedOf[User]("user_refs", "users")` replaces the refs under `user_refs` with the inline exports of those users under `users`, and a single ref (`creator_ref`) becomes one object, `null` when it is missing; `lux.EmbedWhere("member_refs", "members", func(u *User) bool { return !u.IsLocked })` keeps only the objects the func accepts.
+Embeds are filled on every read, never in the cache, so a renamed user shows at once without dropping what embeds it; a list loads the objects of all its items at once, and a request loads each object once.
+Missing and soft-deleted objects are left out, and no policy is checked.
+Embed what an item shows of its own (assignees, author); name by ref what a whole list shares (its board), through `Includes`.
+
+The wrappers also record what the object's optional `Includes() []lux.Key` names: the objects a client needs, as shorts, to show this one (a task its board and status, `lux.KeyOf[Board](t.BoardRef)`).
 An API answer carries their shorts once each in `include`, by model name and ref (`{"board": {"<ref>": {...}}}`), recursively: what an included object's `Includes` names comes too.
 `c.Included()` returns the same map for a page, after its view ran, to hand to its client; missing and soft-deleted objects are left out.
 No policy is checked, as with `lux.Load`: an included object is shown through the one that names it.
-An export that names objects its row does not (a board's members, read from their permissions) records them with `c.Include(lux.KeyOf[User](ref), ...)`.
+A Shaper's export that names objects its row does not records them with `c.Include(lux.KeyOf[User](ref), ...)`; an Exporter embeds them instead, since a cache hit would skip the call.
 
 `lux.Load[User](c, refs)` returns the objects with those refs, keyed by ref, through the row cache: cached rows are reused and the misses load in one query.
 It checks no policy, so use it for objects the caller already sees through the object that nests them (a list's owner and members).
@@ -483,7 +508,9 @@ A channel name is `<prefix>:<id>[:<more>]`: parts of ASCII `[a-zA-Z0-9_.-]`, at 
 The NOTIFY payload limit applies: the encoded message may not exceed `lux.MaxStreamPayload` (7900 bytes), else `Publish` returns an error, so send a pointer and let the client fetch the detail.
 Nothing is replayed: a stream receives what is published while it is open, delivery is at most once, and a page refetches its state when the stream reopens or reports `resync`.
 
-A model with `Channels() []string` (`lux.ChangeNotifier`) has its writes announced: after a create, update or delete through lux commits, every channel the new object or the stored row names gets `{"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}`, the object first, then what the write dropped through `Invalidates` (cascading).
+A model with `Channels() []string` (`lux.ChangeNotifier`) has its writes announced: after a create, update or delete through lux commits, every channel the new object or the stored row names gets `{"topic": "changed", "keys": ["task/<ref>", "board/<ref>", ...]}`, the object first, then what the write dropped through `Invalidates` (cascading), then what it announces.
+`Announces() []lux.Key` (`lux.Announcer`) names objects a write tells clients about without dropping their cache entries: a task names its space, whose pages list the task, though no cached space export holds task data.
+The keys come from the new object, the stored row and every object the write drops on its way.
 The frames go out with `pg_notify` inside the write's transaction, so a rollback sends nothing; a frame over the payload limit carries the object's key alone.
 The keys hold no data: a client refetches what it shows of them through `<name>/shorts`, which checks `Can(Read)`, so a channel per space or board (`space:<ref>`) is narrow enough.
 Writes done with plain Bun or SQL (and `lux.Invalidate`) announce nothing.
