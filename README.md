@@ -48,7 +48,7 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 | Command | What |
 | --- | --- |
 | `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, starts the [job](#jobs) runner, serves, and shuts down gracefully on SIGINT/SIGTERM |
-| `migrate` | `app.Migrate(ctx)`: the schema, then the `OnMigrate` steps |
+| `migrate` | `app.Migrate(ctx)`: the lux tables, the dated [Migrations](#migrations), the model schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
 | `profile` | profiles one request in development, see [Profile](#profile) |
 | `jobs` | lists the [jobs](#jobs) with their schedule, status, last and next run and response |
@@ -143,6 +143,7 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 | `jobs.path` | `/lux/jobs`, the job viewer; `~` = none |
 | `jobs.subdomain` | off; e.g. `jobs`: the viewer answers only on `jobs.<host>` |
 | `jobs.log` | `log/lux_job.log`, the job log; `~` = no file |
+| `jobs.queues` | `{default: 1, mail: 4}`: each [job queue](#runner) and how many of its jobs run at once, at least 1; maps merge per key, so `{reports: 2}` adds a queue |
 
 ## Models
 
@@ -177,7 +178,7 @@ type Project struct {
 ```
 
 Migrate creates tables, adds missing columns and creates indexes (GIN for arrays and maps).
-It never drops columns or changes types; a column the model lacks is logged.
+It never drops columns, renames or changes types (that is a dated [migration](#migrations)); a column the model lacks is logged.
 A field that turned into a pointer relaxes its column with `DROP NOT NULL`, and drops the default lux gave it as a non-pointer (`''`, `0`, `false`, ...) so a nil value stores NULL; a default the app set itself stays.
 An `Indexes() []lux.Index` method adds composite indexes, named `<table>_<col1>_<col2>_key` when unique, else `_idx`, cut to the 63 bytes Postgres keeps:
 
@@ -265,6 +266,59 @@ Cache entries of the objects written inside drop when the outer transaction ends
 `lux.ScanTable[T](c, page, narrow, order...)` is the numbered-page twin for paged UI tables: page `page` (1-based) of `lux.TablePageSize` (50) rows of `T`'s `Scope`, narrowed by `narrow` (the table's filters, `nil` for none) and in `order`, plus whether more follow.
 A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access check.
 
+### Migrations
+
+Auto-migrate only adds; a rename, a drop or a new column type is a dated `lux.Migration`:
+
+```go
+app.Migrations(migrate.All...)
+```
+
+Migrate runs them in name order, each in its own transaction; an error rolls that migration back and stops Migrate.
+Names are `YYYYMMDD_what` in lowercase (`20261211_rename_todo_title`); a bad name, a nil `Run` or a name registered twice panics at boot.
+Nothing records which migrations ran: every migration runs on every Migrate, so each must be safe to run again.
+The helpers below are no-ops once their change is done, so a migration made of them is already safe.
+Order of a Migrate: the lux tables (`lux_kv`, `lux_jobs`), the Migrations, auto-migrate of the models, then the `OnMigrate` steps.
+Migrations run before auto-migrate so a rename happens before auto-migrate would add the new column as an empty one.
+A fresh database has none of the old tables or columns: the helpers do nothing and auto-migrate creates everything in its new shape.
+A helper logs (`lux: migration`) only when it changed something, so a quiet run is a no-op run.
+
+| Helper | No-op when |
+|---|---|
+| `m.RenameColumn(table, from, to)` | the table is missing, or `to` exists and `from` does not; both columns exist, or neither, is an error |
+| `m.RenameTable(from, to)` | `from` is missing; both tables exist is an error |
+| `m.DropColumn(table, column)` | the table or column is missing |
+| `m.DropTable(table)` | the table is missing |
+| `m.ChangeType(table, column, typ, using)` | the table or column is missing, or the column already has `typ` (length and precision included); `using` is the `USING` expression, `""` for none |
+| `m.Exec(sql, args...)` | never: the SQL runs every time, so write it with `IF EXISTS` or guard it with `HasColumn` |
+| `m.HasTable(table)`, `m.HasColumn(table, column)`, `m.ColumnType(table, column)` | queries for your own guards; `ColumnType` is `""` when missing |
+
+`m.Context()` is the Migrate context.
+Tables and columns are plain names on the current schema, quoted for you.
+
+An app keeps one file per migration under `./app/code/migrate/`, named by date like the migration, package `migrate`, each appending to `All` in its own `init`:
+
+```go
+// app/code/migrate/20261211_rename_todo_title.go
+package migrate
+
+import "github.com/dux/lux-go/lux"
+
+// All is every migration; boot passes it to app.Migrations.
+var All []lux.Migration
+
+func init() {
+	All = append(All, lux.Migration{
+		Name: "20261211_rename_todo_title",
+		Run: func(m *lux.Migrator) error {
+			return m.RenameColumn("todos", "title", "name")
+		},
+	})
+}
+```
+
+`var All` lives in one file of the package (for example `all.go`); the example above shows it inline for brevity.
+
 ## Shared store
 
 `app.KV()` is a key-value store with expiry shared by every process, on the unlogged table `lux_kv` that Migrate creates: login codes, single-use nonces, throttle counters.
@@ -273,7 +327,7 @@ A table API answers `lux.TablePage{Rows, Page, More}`; the Scope is its access c
 `Incr(ctx, key, ttl)` returns the new count; the ttl starts when the key is created and incrementing keeps it, so it is a fixed window.
 `IncrBy(ctx, key, n, ttl)` adds `n` the same way, for totals such as bytes per window; `n` 0 reads the total without changing it.
 `IncrUntil(ctx, key, n, ttl)` is `IncrBy` also returning when the window ends, for a "try again in" answer.
-Expired keys read as absent, and every 100th write deletes them.
+Expired keys read as absent, and every 100th write deletes them; expiry follows the app's clock (`app.Now()`, see [Testing an app](#testing-an-app)).
 Calls never join `lux.Tx`, and a Postgres crash empties the table.
 `app.KV().Throttle(ctx, key, n, limit, window)` adds `n` to the fixed-window counter `throttle:<key>` and, once the total is over `limit`, returns the time left in the window (at least a second), else 0.
 `c.Throttle(key, n, limit, window, msg)` is the same in a request, answering `lux.Invalid(msg)` over the limit.
@@ -794,9 +848,12 @@ mail:
   smtp: {host: smtp.example.com, port: 587, user: bot, password: secret}
 ```
 
-`app.SendMail(ctx, lux.Message{To, Subject, HTML})` sends one HTML mail and waits: over SMTP with STARTTLS when the server offers it and PLAIN auth when `user` is set (never in clear text, except to localhost).
-`app.Mail(ctx, msg)` builds it (a bad address is returned) and sends in the background, at most 4 at a time, else inline; background errors go to `slog` and `app.Close()` waits for running sends.
+`c.Mail(lux.Message{To, Subject, HTML})` is how an app sends mail: it checks the address (a bad one is returned) and adds the message as the opts of lux's own [job](#jobs) `lux_mail`, in the queue `mail` (4 at a time by default).
+It writes through `c.DB()`, so inside `lux.Tx` the mail goes out only if the transaction commits.
+A failed send is retried like any job (60 seconds, then 60% longer each time, 7 attempts), goes to `exceptions_log`, and shows in the job viewer and the job log as `lux_mail`.
+`app.SendMail(ctx, msg)` sends one mail here and now and waits: over SMTP with STARTTLS when the server offers it and PLAIN auth when `user` is set (never in clear text, except to localhost).
 Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<time>-<subject>.html`, the envelope in a comment on top.
+In the test env no mail leaves the process: it goes to `app.SentMail()` (see [Testing an app](#testing-an-app)).
 `Message.Inline` carries files in the mail for the HTML to show as `src="cid:<CID>"` (`lux.Inline{CID: "logo", Type: "image/png", Data: png}`): a reader that blocks remote images still shows them, and the development file has them as `data:` URLs.
 Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
 
@@ -807,10 +864,13 @@ An app keeps all of its jobs in one file, `app/code/jobs.go`, whose `registerJob
 
 ```go
 func registerJobs(app *lux.App) {
-	lux.Job(app, "verify_domains", lux.JobOpts{Every: 24 * time.Hour, Timeout: 10 * time.Minute},
+	lux.Job(app, "verify_domains", lux.JobOpts{Every: 6 * time.Hour, Timeout: 10 * time.Minute},
 		func(c *lux.Ctx, _ struct{}) (string, error) { return "", verifyDomains(c) })
 
-	lux.Job(app, "send_report", lux.JobOpts{Retries: 3},
+	lux.Job(app, "daily_digest", lux.JobOpts{Cron: "0 4 * * *"},
+		func(c *lux.Ctx, _ struct{}) (string, error) { return sendDigests(c) })
+
+	lux.Job(app, "send_report", lux.JobOpts{Queue: "reports", Retries: 3},
 		func(c *lux.Ctx, o struct {
 			UserRef string `json:"user_ref"`
 		}) (string, error) {
@@ -823,17 +883,20 @@ func registerJobs(app *lux.App) {
 | `JobOpts` | |
 | --- | --- |
 | `Every` | runs again this long after each start; 0 = on demand only |
+| `Cron` | a standard 5-field cron line (`0 4 * * 1-5`, or `@daily`): runs at each match, in UTC unless it starts with `CRON_TZ=Europe/Zagreb`; excludes `Every` |
+| `Queue` | the queue it runs in, a name in `jobs.queues`; default `default` |
 | `Timeout` | ends the run's ctx; default 60 seconds |
 | `Retries` | attempts before a failing job is permanently failed; default 7 |
 
-The name matches `^[a-z][a-z0-9_]*$` and is registered once; a bad name or a negative option panics at registration.
+The name matches `^[a-z][a-z0-9_]*$`, does not start with `lux_` (lux's own jobs, such as [`lux_mail`](#mail)) and is registered once; a bad name, a negative option, a bad `Cron`, `Every` with `Cron` or a queue `jobs.queues` lacks panics at registration.
 The func gets a system context (`AsSystem`) whose ctx ends on the timeout, so a job returns once `c.Context()` is done: lux can't stop a goroutine that ignores it.
 Its opts are the row's JSON decoded into `P`, unknown fields being an error; a job without opts takes `struct{}`.
 What it returns is its response, of which the row keeps the first 255 characters.
 `c.Logf(format, args...)` writes a line to the [job log](#job-log); outside a job it goes to slog, so helpers shared with requests can call it.
 
 A job's rows live in `lux_jobs`, which Migrate creates: `ref`, `name`, `opts`, `retry_count`, `run_at`, `status_sid` (`s` scheduled, `r` running, `f` failed, `d` done, `x` permanently failed), `response`, `created_at` and `updated_at`.
-A job with `Every` has one row, which the runner creates when it starts, so it first runs then; its `run_at` moves `Every` ahead each time it starts.
+A recurring job (`Every` or `Cron`) has one row, which the runner creates when it starts: an `Every` job first runs then, a `Cron` job at its next match.
+Each time it starts its `run_at` moves ahead, `Every` later or to the next match, so a `Cron` job keeps its times however long a run takes or a deploy lasts; one that was due while no runner ran runs once, then waits for its next match.
 A one-off job gets a row each time it is added, deleted once it succeeded.
 
 A job is added by:
@@ -847,19 +910,24 @@ A job is added by:
 
 Every serving process (`bin/app serve`) starts the runner, but only one per database schema works: the one that holds a Postgres advisory lock on a connection of its own.
 The others try the lock every 5 seconds and take over when its holder goes, since Postgres frees the lock with the connection.
-The runner runs the due rows one after another, oldest `run_at` first, so a job never runs twice at a time.
-It sleeps until the next `run_at` (at least 1 second, at most 5 minutes); `AddJob` wakes it through `pg_notify('lux_jobs')`, which `Listen` hands to it.
-On SIGTERM it lets the job in flight finish, then stops; a row still marked running when a runner takes the lock was cut off by a kill or a deploy and runs again, so a job runs at least once and should be idempotent.
+It runs the due rows oldest `run_at` first, each queue as many at once as `jobs.queues` gives it (`default: 1` and `mail: 4` unless the config says otherwise), each in a goroutine of its own:
+
+* a slow job holds up only its own queue, so give long jobs a queue of their own (`jobs.queues: {reports: 2}`);
+* a recurring job has one row, so it never runs beside itself; one-off rows of one job may run side by side in a queue wider than 1;
+* all the work happens in the process that holds the lock, so more processes add no throughput.
+
+It sleeps until the next `run_at` of a queue with room (at least 1 second, at most 5 minutes); `AddJob` wakes it through `pg_notify('lux_jobs')`, which `Listen` hands to it, and so does every job that ends.
+On SIGTERM it lets the jobs in flight finish, then stops; a row still marked running when a runner takes the lock was cut off by a kill or a deploy and runs again, so a job runs at least once and should be idempotent.
 
 How a run ends:
 
 * it returns nil: `d` with the response; a one-off job's row is deleted.
-* it returns `lux.JobError(msg)` or another 4xx `*lux.Error` (bad opts, a row that is gone): an expected failure, `f` with `ERROR: <msg>`, no retry and nothing in `exceptions_log`; it runs again at its next `Every`, a one-off job an hour later.
+* it returns `lux.JobError(msg)` or another 4xx `*lux.Error` (bad opts, a row that is gone): an expected failure, `f` with `ERROR: <msg>`, no retry and nothing in `exceptions_log`; a recurring job runs again at its next time, a one-off job an hour later.
 * any other error, a panic or the timeout: `f` with `UNHANDLED: <error>`, `retry_count` up, again after 60 seconds, 60% longer after each next failure (96s, 154s, ...); once it failed `Retries` times it is `x` and runs only when added again. The error goes to `exceptions_log`, described as `job <name>` and tagged `job`, so dboss lists it with the app's exceptions.
 
 ### Job log
 
-Every job writes to one file, `jobs.log` (`log/lux_job.log`), which dboss ingests with the app's other files under `./log`: how each run ended and what `c.Logf` wrote, a line each.
+Every job writes to one file, `jobs.log` (`log/lux_job.log`), which dboss ingests with the app's other files under `./log`: how each run ended (a success with its opts cut to 200 characters) and what `c.Logf` wrote, a line each.
 
 ```
 2026-11-30T04:30:00Z [verify_domains] checked 12 domains
@@ -875,14 +943,14 @@ The users in `admin_emails` manage the jobs at `jobs.path`:
 
 | path | |
 | --- | --- |
-| `GET /lux/jobs` | every job with its schedule, timeout, last run, next run, status and response, a Run button for a job without opts, and the last 100 lines of the job log |
+| `GET /lux/jobs` | every job with its queue, schedule, timeout, last run, next run, status and response, a Run button for a job without opts, and the last 100 lines of the job log |
 | `GET /lux/jobs/<name>` | the job, Add to queue (with a JSON opts field, filled with their zero values, when the job takes opts) and its last 1000 log lines |
 | `POST /lux/jobs/<name>/add` | adds the job (`AddJob`) and shows its page |
 
 A guest is sent to sign in (`auth.path` with `redirect_to`), any other user gets 403.
 A page showing a running job reloads itself every 3 seconds; the pages are plain HTML without scripts, with one inline style that carries the CSP nonce.
 With `jobs.subdomain: jobs` the viewer answers only on that subdomain (`https://jobs.example.com/lux/jobs`) and is a 404 elsewhere; the admin's session must reach that host (`auth.cookie_domain`), or they sign in there.
-An app with jobs and no `admin_emails` logs a warning when it starts, since nobody can open the viewer.
+An app without `admin_emails` logs a warning when it starts, since nobody can open the viewer (every app has at least `lux_mail`).
 
 ## Helpers
 
@@ -919,6 +987,29 @@ The token comes from `luxtest.CSRFPath`, a route the app registers in its tests:
 
 ```go
 app.Get(luxtest.CSRFPath, func(c *lux.Ctx) error { return c.Text(200, c.CSRF()) })
+```
+
+`app.Now()` is the app's clock, UTC at microsecond precision: record timestamps, sessions, sign-in challenges, [KV](#shared-store) expiry and throttles, and job schedules all read it.
+App code reads it too, instead of `time.Now()`, wherever a test may want to move time.
+`app.SetClock(func() time.Time)` replaces it in a test, so a test moves time instead of sleeping; `nil` goes back to the real time.
+
+`app.WorkJobs(ctx)` runs every due [job](#jobs) here and now, one after another, until none is due, the way the runner would: each row is claimed and how it ended is recorded on it.
+Recurring jobs get their rows first, so with `SetClock` a test runs a `Cron` job by moving the clock to its time.
+It returns only database errors; a job's failure is on its row (and in `exceptions_log`).
+
+In the test env (`LUX_ENV=test`) mail never leaves the process: `app.SendMail` and the `lux_mail` job append it to `app.SentMail()`, and `app.ClearMail()` empties it.
+Mail sent with `c.Mail` arrives there once its job ran:
+
+```go
+if err := c.Mail(lux.Message{To: "ana@example.com", Subject: "Hi", HTML: body}); err != nil {
+	t.Fatal(err)
+}
+if err := app.WorkJobs(ctx); err != nil {
+	t.Fatal(err)
+}
+if sent := app.SentMail(); len(sent) != 1 || sent[0].Subject != "Hi" {
+	t.Errorf("sent = %+v", sent)
+}
 ```
 
 ## Example
@@ -964,7 +1055,7 @@ Where each feature is used:
 | `c.Var`, `app.Before`, `c.Render` | `/about` (`views/main/about.haml` in `views/layouts/main.html`), `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
 | `Main`, `OnSeed`, `OnServe` | `main` and `boot`; `seed` is the `seed` command and runs on every start in development |
-| `Job`, `Logf`, bulk Bun delete | `app/code/jobs.go`: `purge_done` (every 24 hours, deletes old done todos and `Invalidate`s their lists) and `list_summary` (on demand, takes a `list_ref`) |
+| `Job`, `Cron`, `App.Now`, `Logf`, bulk Bun delete | `app/code/jobs.go`: `purge_done` (daily at 04:00 UTC, deletes old done todos and `Invalidate`s their lists) and `list_summary` (on demand, takes a `list_ref`) |
 | `admin_emails`, job viewer | the `development` section of `config/config.yaml`; open `/lux/jobs?uref=dev@example.com` |
 | Static files, docs | `public/` (Fez UI); `/api` (off in production) |
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -38,6 +39,7 @@ func mailFiles(t *testing.T) map[string]string {
 func TestMailDevelopmentWritesFiles(t *testing.T) {
 	app := newApp(t, nil, nil)
 	t.Chdir(t.TempDir())
+	app.Config.Env = "development"
 	app.Config.Mail.From = "AuthCog <bot@authcog.com>"
 	ctx := context.Background()
 	msg := Message{To: "Ana <ana@example.com>", Subject: "Your login link!", HTML: "<p>hi</p>"}
@@ -57,30 +59,76 @@ func TestMailDevelopmentWritesFiles(t *testing.T) {
 		}
 	}
 
-	// background send, then an inline one while every sender slot is taken
-	if err := app.Mail(ctx, Message{To: "ana@example.com", Subject: "Async", HTML: "a"}); err != nil {
+	if err := app.SendMail(ctx, Message{To: "ana@example.com", Subject: "", HTML: "b"}); err != nil {
 		t.Fatal(err)
-	}
-	app.mailWG.Wait()
-	for range mailSenders {
-		app.mailSlots <- struct{}{}
-	}
-	if err := app.Mail(ctx, Message{To: "ana@example.com", Subject: "", HTML: "b"}); err != nil {
-		t.Fatal(err)
-	}
-	for range mailSenders {
-		<-app.mailSlots
 	}
 	var names []string
 	for name := range mailFiles(t) {
 		names = append(names, name[strings.LastIndexByte(name, '-')+1:])
 	}
-	if got := strings.Join(names, ","); !strings.Contains(got, "async.html") || !strings.Contains(got, "mail.html") || len(names) != 3 {
-		t.Errorf("files after Mail = %v", names)
+	if got := strings.Join(names, ","); !strings.Contains(got, "mail.html") || len(names) != 2 {
+		t.Errorf("files = %v, want a subject-less mail named mail.html", names)
 	}
+}
 
-	if err := app.Mail(ctx, Message{To: "not an address", Subject: "x"}); err == nil || !strings.Contains(err.Error(), `lux: mail to "not an address"`) {
+// c.Mail queues the mail as a lux_mail job: inside lux.Tx only on commit, sent once the job runs,
+// and in the test env into SentMail.
+func TestMailQueued(t *testing.T) {
+	app := newApp(t, nil, nil)
+	ctx := context.Background()
+	c := system(app)
+	msg := Message{To: "Ana <ana@example.com>", Subject: "Hi", HTML: "<p>hi</p>", Inline: []Inline{{CID: "logo", Type: "image/png", Data: []byte{0x89, 'P'}}}}
+	errRollback := errors.New("rollback")
+	if err := Tx(c, func(c *Ctx) error {
+		if err := c.Mail(msg); err != nil {
+			return err
+		}
+		return errRollback
+	}); !errors.Is(err, errRollback) {
+		t.Fatal(err)
+	}
+	if err := Tx(c, func(c *Ctx) error { return c.Mail(msg) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.SentMail()) != 0 {
+		t.Fatal("c.Mail sent before its job ran")
+	}
+	if err := app.WorkJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sent := app.SentMail()
+	if len(sent) != 1 || sent[0].To != msg.To || sent[0].Subject != "Hi" || !bytes.Equal(sent[0].Inline[0].Data, msg.Inline[0].Data) {
+		t.Fatalf("sent = %+v, want the committed mail once", sent)
+	}
+	if got := jobRecs(t, app, mailJob); len(got) != 0 {
+		t.Errorf("the sent mail kept its job row: %+v", got[0])
+	}
+	app.ClearMail()
+	if len(app.SentMail()) != 0 {
+		t.Error("ClearMail left mail")
+	}
+	if err := c.Mail(Message{To: "not an address", Subject: "x"}); err == nil || !strings.Contains(err.Error(), `lux: mail to "not an address"`) {
 		t.Errorf("bad address = %v", err)
+	}
+}
+
+// A send that fails is retried by the job, without losing the mail.
+func TestMailRetried(t *testing.T) {
+	app := newApp(t, nil, nil)
+	app.Config.ExceptionsLog = ""
+	app.Config.Env = "development"
+	app.Config.Mail.From = "bot@authcog.com"
+	app.Config.Mail.SMTP.Host, app.Config.Mail.SMTP.Port = "127.0.0.1", 1 // nothing listens
+	ctx := context.Background()
+	if err := system(app).Mail(Message{To: "ana@example.com", Subject: "Hi", HTML: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.WorkJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := jobRecs(t, app, mailJob)
+	if len(got) != 1 || got[0].Status != jobFailed || got[0].RetryCount != 1 || !strings.HasPrefix(got[0].Response, "UNHANDLED: ") {
+		t.Fatalf("after a failed send: %+v, want a failed row to retry", got)
 	}
 }
 
@@ -147,6 +195,7 @@ func fakeSMTPServer(t *testing.T) (int, <-chan fakeSMTP) {
 
 func TestMailSMTP(t *testing.T) {
 	app := newApp(t, nil, nil)
+	app.Config.Env = "development"
 	port, got := fakeSMTPServer(t)
 	cfg := &app.Config.Mail
 	cfg.From = "AuthCog <bot@authcog.com>"
@@ -182,6 +231,7 @@ func TestMailSMTP(t *testing.T) {
 func TestMailInline(t *testing.T) {
 	app := newApp(t, nil, nil)
 	t.Chdir(t.TempDir())
+	app.Config.Env = "development"
 	app.Config.Mail.From = "AuthCog <bot@authcog.com>"
 	png := bytes.Repeat([]byte{0x89, 'P', 0, 0xff}, 50)
 	html := `<img src="cid:logo">ćao`

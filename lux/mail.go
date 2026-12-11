@@ -18,61 +18,72 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dux/lux-go/lux/text"
 )
 
-// Message is one HTML mail.
+// Message is one HTML mail; c.Mail stores it as the opts of a lux_mail job.
 type Message struct {
-	To      string // "Ana <ana@example.com>" or a bare address
-	Subject string
-	HTML    string
-	Inline  []Inline // files the HTML shows as src="cid:<CID>"
+	To      string   `json:"to"` // "Ana <ana@example.com>" or a bare address
+	Subject string   `json:"subject"`
+	HTML    string   `json:"html"`
+	Inline  []Inline `json:"inline,omitempty"` // files the HTML shows as src="cid:<CID>"
 }
 
 // Inline is a file carried in the mail for its HTML to show, so it needs no fetch: a reader
 // that blocks remote images still shows it.
 type Inline struct {
-	CID  string // "logo" for src="cid:logo"
-	Type string // "image/png"
-	Data []byte
+	CID  string `json:"cid"`  // "logo" for src="cid:logo"
+	Type string `json:"type"` // "image/png"
+	Data []byte `json:"data"`
 }
-
-// mailSenders caps the background sends of App.Mail.
-const mailSenders = 4
 
 // mailTimeout bounds one SMTP conversation.
 const mailTimeout = time.Minute
 
-// Mail sends msg in the background and returns once it is built; when mailSenders sends are
-// already running it sends inline instead. Background errors are logged with slog; App.Close
-// waits for running sends.
-func (a *App) Mail(ctx context.Context, msg Message) error {
-	m, err := a.buildMail(msg)
-	if err != nil {
+// mailJob is lux's job that sends the mail c.Mail queues.
+const mailJob = jobPrefix + "mail"
+
+// registerMailJob registers lux_mail in the queue mail (jobs.queues), so mail goes out a few at
+// a time, and a failed send is retried and shows in the job viewer. A message that can't be
+// built (a bad address) fails without a retry.
+func (a *App) registerMailJob() {
+	registerJob(a, mailJob, JobOpts{Queue: "mail", Timeout: 2 * mailTimeout}, func(c *Ctx, msg Message) (string, error) {
+		m, err := c.App.buildMail(msg)
+		if err != nil {
+			return "", JobError(err.Error())
+		}
+		if err := c.App.deliverMail(c.Context(), m); err != nil {
+			return "", err
+		}
+		return "sent to " + m.to + ": " + msg.Subject, nil
+	})
+}
+
+// Mail queues msg for the job lux_mail and returns once it is checked (a bad address is
+// returned). It writes through c.DB(), so inside lux.Tx the mail goes out only when the
+// transaction commits; a failed send is retried like any job.
+func (c *Ctx) Mail(msg Message) error {
+	if _, err := mailTo(msg); err != nil {
 		return err
 	}
-	select {
-	case a.mailSlots <- struct{}{}:
-	default:
-		return a.deliverMail(ctx, m)
+	return c.AddJob(mailJob, msg)
+}
+
+// mailTo is the parsed recipient of msg.
+func mailTo(msg Message) (*mail.Address, error) {
+	to, err := mail.ParseAddress(msg.To)
+	if err != nil {
+		return nil, fmt.Errorf("lux: mail to %q: %w", msg.To, err)
 	}
-	a.mailWG.Add(1)
-	go func() {
-		defer func() {
-			<-a.mailSlots
-			a.mailWG.Done()
-		}()
-		if err := a.deliverMail(context.WithoutCancel(ctx), m); err != nil {
-			slog.Error("lux: mail", "to", msg.To, "subject", msg.Subject, "err", err)
-		}
-	}()
-	return nil
+	return to, nil
 }
 
 // SendMail sends msg and waits for the result: over SMTP (STARTTLS when offered, PLAIN auth
-// when mail.smtp.user is set), or with no mail.smtp.host into ./tmp/mail/<time>-<subject>.html.
+// when mail.smtp.user is set), with no mail.smtp.host into ./tmp/mail/<time>-<subject>.html,
+// and in the test env into SentMail.
 func (a *App) SendMail(ctx context.Context, msg Message) error {
 	m, err := a.buildMail(msg)
 	if err != nil {
@@ -99,9 +110,9 @@ type builtMail struct {
 }
 
 func (a *App) buildMail(msg Message) (*builtMail, error) {
-	to, err := mail.ParseAddress(msg.To)
+	to, err := mailTo(msg)
 	if err != nil {
-		return nil, fmt.Errorf("lux: mail to %q: %w", msg.To, err)
+		return nil, err
 	}
 	m := &builtMail{msg: msg, to: to.Address}
 	var head strings.Builder
@@ -152,10 +163,41 @@ func (a *App) buildMail(msg Message) (*builtMail, error) {
 }
 
 func (a *App) deliverMail(ctx context.Context, m *builtMail) error {
-	if a.Config.Mail.SMTP.Host == "" {
+	switch {
+	case a.Config.Env == "test":
+		a.sentMail.add(m.msg)
+		return nil
+	case a.Config.Mail.SMTP.Host == "":
 		return a.writeMail(m)
 	}
 	return a.smtpMail(ctx, m)
+}
+
+// sentMail holds the test env's mail (SentMail).
+type sentMail struct {
+	mu   sync.Mutex
+	list []Message
+}
+
+func (s *sentMail) add(msg Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = append(s.list, msg)
+}
+
+// SentMail is the mail sent in the test env, oldest first: there it goes nowhere else. Mail
+// queued with c.Mail is sent by its job, so run WorkJobs first.
+func (a *App) SentMail() []Message {
+	a.sentMail.mu.Lock()
+	defer a.sentMail.mu.Unlock()
+	return append([]Message(nil), a.sentMail.list...)
+}
+
+// ClearMail empties SentMail.
+func (a *App) ClearMail() {
+	a.sentMail.mu.Lock()
+	defer a.sentMail.mu.Unlock()
+	a.sentMail.list = nil
 }
 
 // writeMail is development delivery: the HTML with the envelope in a comment on top, its

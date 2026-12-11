@@ -11,13 +11,14 @@ import (
 
 // KV is a key-value store with expiry shared by every process, on the unlogged table lux_kv that
 // Migrate creates: login codes, single-use nonces, throttle counters. Expired keys read as absent
-// and every 100th Set or Incr deletes them. Calls run on their own connection, never inside
-// lux.Tx; a Postgres crash empties the table.
+// and every 100th Set or Incr deletes them. Expiry follows the app's clock (App.Now). Calls run on
+// their own connection, never inside lux.Tx; a Postgres crash empties the table.
 //
 //	err := app.KV().Set(ctx, "code:"+email, []byte(code), 10*time.Minute)
 //	v, ok, err := app.KV().Take(ctx, "code:"+email) // single use
 type KV struct {
 	pool   *pgxpool.Pool
+	now    func() time.Time // App.Now
 	writes atomic.Uint64
 }
 
@@ -33,7 +34,7 @@ func migrateKV(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Get returns key's value; ok is false when it is absent or expired.
 func (k *KV) Get(ctx context.Context, key string) (value []byte, ok bool, err error) {
-	err = k.pool.QueryRow(ctx, "SELECT value FROM lux_kv WHERE key = $1 AND expires_at > now()", key).Scan(&value)
+	err = k.pool.QueryRow(ctx, "SELECT value FROM lux_kv WHERE key = $1 AND expires_at > $2", key, k.now()).Scan(&value)
 	return scanned(value, err)
 }
 
@@ -42,8 +43,8 @@ func (k *KV) Set(ctx context.Context, key string, value []byte, ttl time.Duratio
 	if value == nil {
 		value = []byte{} // pgx sends nil as NULL
 	}
-	_, err := k.pool.Exec(ctx, `INSERT INTO lux_kv (key, value, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`, key, value, ttl.Seconds())
+	_, err := k.pool.Exec(ctx, `INSERT INTO lux_kv (key, value, expires_at) VALUES ($1, $2, $3)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`, key, value, k.now().Add(ttl))
 	if err != nil {
 		return err
 	}
@@ -55,7 +56,7 @@ func (k *KV) Set(ctx context.Context, key string, value []byte, ttl time.Duratio
 // gets it; ok is false when it is absent or expired.
 func (k *KV) Take(ctx context.Context, key string) (value []byte, ok bool, err error) {
 	var live bool
-	err = k.pool.QueryRow(ctx, "DELETE FROM lux_kv WHERE key = $1 RETURNING value, expires_at > now()", key).Scan(&value, &live)
+	err = k.pool.QueryRow(ctx, "DELETE FROM lux_kv WHERE key = $1 RETURNING value, expires_at > $2", key, k.now()).Scan(&value, &live)
 	if err == nil && !live {
 		return nil, false, nil
 	}
@@ -78,11 +79,12 @@ func (k *KV) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration)
 
 // IncrUntil is IncrBy also returning when the window ends, e.g. for a "try again in" answer.
 func (k *KV) IncrUntil(ctx context.Context, key string, n int64, ttl time.Duration) (total int64, until time.Time, err error) {
-	err = k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, convert_to($3::bigint::text, 'UTF8'), now() + make_interval(secs => $2))
+	now := k.now()
+	err = k.pool.QueryRow(ctx, `INSERT INTO lux_kv AS kv (key, value, expires_at) VALUES ($1, convert_to($3::bigint::text, 'UTF8'), $2)
 		ON CONFLICT (key) DO UPDATE SET
-			value = CASE WHEN kv.expires_at > now() THEN convert_to((convert_from(kv.value, 'UTF8')::bigint + $3::bigint)::text, 'UTF8') ELSE excluded.value END,
-			expires_at = CASE WHEN kv.expires_at > now() THEN kv.expires_at ELSE excluded.expires_at END
-		RETURNING convert_from(value, 'UTF8')::bigint, expires_at`, key, ttl.Seconds(), n).Scan(&total, &until)
+			value = CASE WHEN kv.expires_at > $4 THEN convert_to((convert_from(kv.value, 'UTF8')::bigint + $3::bigint)::text, 'UTF8') ELSE excluded.value END,
+			expires_at = CASE WHEN kv.expires_at > $4 THEN kv.expires_at ELSE excluded.expires_at END
+		RETURNING convert_from(value, 'UTF8')::bigint, expires_at`, key, now.Add(ttl), n, now).Scan(&total, &until)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -102,7 +104,7 @@ func (k *KV) sweep(ctx context.Context) {
 	if k.writes.Add(1)%kvSweepEvery != 0 {
 		return
 	}
-	if _, err := k.pool.Exec(ctx, "DELETE FROM lux_kv WHERE expires_at <= now()"); err != nil {
+	if _, err := k.pool.Exec(ctx, "DELETE FROM lux_kv WHERE expires_at <= $1", k.now()); err != nil {
 		slog.Warn("lux: kv sweep", "err", err)
 	}
 }

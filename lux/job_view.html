@@ -63,11 +63,12 @@ button:hover { border-color: var(--link); }
 {{define "overview"}}
 <h1>Jobs</h1>
 <table>
-<thead><tr><th>Job</th><th>Schedule</th><th>Timeout</th><th>Last run</th><th>Next run</th><th>Status</th><th>Response</th><th></th></tr></thead>
+<thead><tr><th>Job</th><th>Queue</th><th>Schedule</th><th>Timeout</th><th>Last run</th><th>Next run</th><th>Status</th><th>Response</th><th></th></tr></thead>
 <tbody>
 {{range .Jobs}}
 <tr>
 <td><a href="{{$.Base}}/{{.Name}}"><b>{{.Name}}</b></a></td>
+<td>{{.Queue}}</td>
 <td class="nowrap">{{.ScheduleText}}</td>
 <td>{{dur .Timeout}}</td>
 <td class="nowrap"{{if not .Last.IsZero}} title="{{when .Last}}"{{end}}>{{.LastText}}</td>
@@ -99,6 +100,7 @@ button:hover { border-color: var(--link); }
 <p class="crumbs"><a href="{{$.Base}}">Jobs</a> /</p>
 <h1>{{.Name}}</h1>
 <table class="kv">
+<tr><th>Queue</th><td>{{.Queue}}</td></tr>
 <tr><th>Schedule</th><td>{{.ScheduleText}}</td></tr>
 <tr><th>Timeout</th><td>{{dur .Timeout}}</td></tr>
 <tr><th>Attempts</th><td>{{.Retries}}</td></tr>

@@ -29,6 +29,14 @@ func jobRecs(t *testing.T, app *App, name string) []*jobRecord {
 	return out
 }
 
+// workJobs runs the due jobs (WorkJobs).
+func workJobs(t *testing.T, app *App) {
+	t.Helper()
+	if err := app.WorkJobs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // waitFor fails the test when ok is not true within 5 seconds.
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -67,10 +75,10 @@ func TestJobAddRunsOnceAndDeletesOneOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := jobRecs(t, app, "report")
-	if len(got) != 1 || got[0].Status != jobScheduled || string(got[0].Opts) != `{"n": 3}` || got[0].RunAt.After(now()) {
+	if len(got) != 1 || got[0].Status != jobScheduled || string(got[0].Opts) != `{"n": 3}` || got[0].RunAt.After(app.Now()) {
 		t.Fatalf("added row = %+v (opts %s), want one due scheduled row", got, got[0].Opts)
 	}
-	app.processJobs(context.Background())
+	workJobs(t, app)
 	if seen.Load() != 3 {
 		t.Errorf("the job got n = %d, want 3", seen.Load())
 	}
@@ -100,8 +108,8 @@ func TestJobRecurringKeepsOneRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	start := now()
-	app.processJobs(ctx)
+	start := app.Now()
+	workJobs(t, app)
 	got := jobRecs(t, app, "sweep")
 	if count.Load() != 1 || len(got) != 1 || got[0].Status != jobDone || got[0].Response != "swept" {
 		t.Fatalf("first run: %d runs, rows %+v", count.Load(), got)
@@ -109,14 +117,14 @@ func TestJobRecurringKeepsOneRow(t *testing.T) {
 	if d := got[0].RunAt.Sub(start); d < time.Hour || d > time.Hour+5*time.Second {
 		t.Errorf("next run in %s, want an hour", d)
 	}
-	app.processJobs(ctx)
+	workJobs(t, app)
 	if count.Load() != 1 {
 		t.Fatalf("the job ran again before its hour")
 	}
 	if err := system(app).AddJob("sweep", nil); err != nil {
 		t.Fatal(err)
 	}
-	app.processJobs(ctx)
+	workJobs(t, app)
 	if got := jobRecs(t, app, "sweep"); count.Load() != 2 || len(got) != 1 {
 		t.Errorf("after AddJob: %d runs, %d rows, want 2 runs on one row", count.Load(), len(got))
 	}
@@ -146,8 +154,8 @@ func TestJobFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	start := now()
-	app.processJobs(ctx)
+	start := app.Now()
+	workJobs(t, app)
 	flaky := jobRecs(t, app, "flaky")[0]
 	if flaky.Status != jobFailed || flaky.RetryCount != 1 || flaky.Response != "UNHANDLED: boom 42" ||
 		flaky.RunAt.Before(start.Add(time.Minute)) || flaky.RunAt.After(start.Add(time.Minute+5*time.Second)) {
@@ -161,7 +169,7 @@ func TestJobFailures(t *testing.T) {
 	if _, err := app.pool.Exec(ctx, "UPDATE lux_jobs SET run_at = now() - interval '1s' WHERE name = 'flaky'"); err != nil {
 		t.Fatal(err)
 	}
-	app.processJobs(ctx)
+	workJobs(t, app)
 	if flaky := jobRecs(t, app, "flaky")[0]; flaky.Status != jobDead || flaky.RetryCount != 2 {
 		t.Fatalf("after the last attempt: %+v, want permanently failed", flaky)
 	}
@@ -209,7 +217,7 @@ func TestJobRunnerOnePerSchema(t *testing.T) {
 	ctx := context.Background()
 	// a run cut off by a killed process: the runner that takes the lock queues it again
 	if _, err := a1.pool.Exec(ctx, `INSERT INTO lux_jobs (ref, name, run_at, status_sid) VALUES ($1, 'once', $2, 'r')`,
-		newRef(), now().Add(time.Hour)); err != nil {
+		newRef(), a1.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	a1.startJobs()
@@ -285,13 +293,14 @@ func TestJobLogAndCommands(t *testing.T) {
 	if err := app.prepareJobs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	app.processJobs(ctx)
+	workJobs(t, app)
 	var out bytes.Buffer
 	if err := app.printJobs(ctx, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^echo\s+every 30m\s+Done\s+\d+s ago\s+in (29|30)m\s+ok 3$`).MatchString(out.String()) ||
-		!regexp.MustCompile(`(?m)^adhoc\s+on demand\s+-\s+-\s+-\s*$`).MatchString(out.String()) {
+	if !regexp.MustCompile(`(?m)^echo\s+default\s+every 30m\s+Done\s+\d+s ago\s+in (29|30)m\s+ok 3$`).MatchString(out.String()) ||
+		!regexp.MustCompile(`(?m)^adhoc\s+default\s+on demand\s+-\s+-\s+-\s*$`).MatchString(out.String()) ||
+		!regexp.MustCompile(`(?m)^lux_mail\s+mail\s+on demand\s`).MatchString(out.String()) {
 		t.Errorf("bin/app jobs =\n%s", out.String())
 	}
 }
@@ -372,6 +381,18 @@ func TestJobRegistrationPanics(t *testing.T) {
 		"negative": func() {
 			Job(app, "y", JobOpts{Every: -time.Second}, func(c *Ctx, _ struct{}) (string, error) { return "", nil })
 		},
+		"lux prefix": func() {
+			Job(app, "lux_x", JobOpts{}, func(c *Ctx, _ struct{}) (string, error) { return "", nil })
+		},
+		"unknown queue": func() {
+			Job(app, "q", JobOpts{Queue: "nope"}, func(c *Ctx, _ struct{}) (string, error) { return "", nil })
+		},
+		"bad cron": func() {
+			Job(app, "c", JobOpts{Cron: "61 * * * *"}, func(c *Ctx, _ struct{}) (string, error) { return "", nil })
+		},
+		"every and cron": func() {
+			Job(app, "ec", JobOpts{Every: time.Hour, Cron: "0 4 * * *"}, func(c *Ctx, _ struct{}) (string, error) { return "", nil })
+		},
 	} {
 		func() {
 			defer func() {
@@ -381,5 +402,78 @@ func TestJobRegistrationPanics(t *testing.T) {
 			}()
 			reg()
 		}()
+	}
+}
+
+// A queue runs as many jobs at once as jobs.queues allows, the next one waits for a free slot,
+// and another queue is not held up by it.
+func TestJobQueues(t *testing.T) {
+	var running, peak, quick atomic.Int32
+	release := make(chan struct{})
+	app := newApp(t, nil, func(app *App) {
+		app.Config.Jobs.Queues["wide"] = 2
+		Job(app, "slow", JobOpts{Queue: "wide"}, func(c *Ctx, _ struct{}) (string, error) {
+			n := running.Add(1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			<-release
+			running.Add(-1)
+			return "", nil
+		})
+		Job(app, "quick", JobOpts{}, func(c *Ctx, _ struct{}) (string, error) {
+			quick.Add(1)
+			return "", nil
+		})
+	})
+	c := system(app)
+	for range 3 {
+		if err := c.AddJob("slow", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.AddJob("quick", nil); err != nil {
+		t.Fatal(err)
+	}
+	app.startJobs()
+	waitFor(t, "two slow jobs at once", func() bool { return running.Load() == 2 })
+	waitFor(t, "the default queue's job beside them", func() bool { return quick.Load() == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if n := running.Load(); n != 2 {
+		t.Fatalf("%d slow jobs run at once, want the queue's 2", n)
+	}
+	close(release)
+	waitFor(t, "the third slow job", func() bool { return len(jobRecs(t, app, "slow")) == 0 })
+	app.stopJobs()
+	if peak.Load() != 2 {
+		t.Errorf("peak = %d, want 2", peak.Load())
+	}
+}
+
+// A Cron job runs at each match of the app's clock and its row moves to the next one.
+func TestJobCron(t *testing.T) {
+	var runs atomic.Int32
+	app := newApp(t, nil, func(app *App) {
+		Job(app, "nightly", JobOpts{Cron: "0 4 * * *"}, func(c *Ctx, _ struct{}) (string, error) {
+			runs.Add(1)
+			return "", nil
+		})
+	})
+	at := time.Date(2026, 12, 1, 3, 59, 0, 0, time.UTC)
+	app.SetClock(func() time.Time { return at })
+	workJobs(t, app)
+	if got := jobRecs(t, app, "nightly"); runs.Load() != 0 || len(got) != 1 || !got[0].RunAt.Equal(at.Add(time.Minute)) {
+		t.Fatalf("before 04:00: %d runs, rows %+v, want one row due at 04:00", runs.Load(), got)
+	}
+	at = at.Add(90 * time.Second)
+	workJobs(t, app)
+	workJobs(t, app)
+	next := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	if got := jobRecs(t, app, "nightly"); runs.Load() != 1 || !got[0].RunAt.Equal(next) || got[0].Status != jobDone {
+		t.Fatalf("at 04:00:30: %d runs, row %+v, want one run and the next at %s", runs.Load(), got[0], next)
+	}
+	at = next
+	workJobs(t, app)
+	if runs.Load() != 2 {
+		t.Errorf("the next day: %d runs, want 2", runs.Load())
 	}
 }

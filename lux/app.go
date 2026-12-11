@@ -62,10 +62,10 @@ type App struct {
 	translationsOnce sync.Once
 	loadOnce         sync.Once
 	loadErr          error
-	mailSlots        chan struct{} // one per running background send
-	mailWG           sync.WaitGroup
-	streams          *streamHub // SessionChannels, Publish
-	warnedReads      sync.Map   // lux.Cached names whose dependency warning is logged (deps.go)
+	sentMail         sentMail                         // test mail (SentMail)
+	streams          *streamHub                       // SessionChannels, Publish
+	clock            atomic.Pointer[func() time.Time] // SetClock; nil = the real time
+	warnedReads      sync.Map                         // lux.Cached names whose dependency warning is logged (deps.go)
 
 	aead         cipher.AEAD // seals the session cookie
 	csrfExempt   []string    // path prefixes
@@ -73,7 +73,8 @@ type App struct {
 
 	apiBefore []func(c *Ctx, name string, params APIParams) error // APIBefore hooks
 
-	onMigrate, onSeed, onServe []Hook // OnMigrate, OnSeed, OnServe
+	onMigrate, onSeed, onServe []Hook      // OnMigrate, OnSeed, OnServe
+	migrations                 []Migration // Migrations, sorted by name
 
 	jobs     map[string]*job // Job, by name
 	jobOrder []string        // job names in registration order
@@ -134,23 +135,23 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 		return nil, err
 	}
 	a := &App{
-		Config:    cfg,
-		Exchange:  exchangeProfile,
-		mux:       http.NewServeMux(),
-		pool:      pool,
-		db:        bun.NewDB(stdlib.OpenDBFromPool(pool), pgdialect.New()),
-		rows:      cache.NewLRU(int64(cfg.Cache.MaxMB) << 20),
-		cache:     appCache,
-		kv:        &KV{pool: pool},
-		byName:    map[string]*schema{},
-		byType:    map[reflect.Type]*schema{},
-		actions:   map[string]*action{},
-		aead:      aead,
-		mailSlots: make(chan struct{}, mailSenders),
-		streams:   newStreamHub(),
+		Config:   cfg,
+		Exchange: exchangeProfile,
+		mux:      http.NewServeMux(),
+		pool:     pool,
+		db:       bun.NewDB(stdlib.OpenDBFromPool(pool), pgdialect.New()),
+		rows:     cache.NewLRU(int64(cfg.Cache.MaxMB) << 20),
+		cache:    appCache,
+		byName:   map[string]*schema{},
+		byType:   map[reflect.Type]*schema{},
+		actions:  map[string]*action{},
+		aead:     aead,
+		streams:  newStreamHub(),
 	}
+	a.kv = &KV{pool: pool, now: a.Now}
 	a.db = a.db.WithQueryHook(epochHook{cache: a.rows, reads: cfg.Env != "production"}).WithQueryHook(debugHook{a})
 	a.initDebug()
+	a.registerMailJob()
 	return a, nil
 }
 
@@ -158,12 +159,11 @@ func NewWithPoolConfig(cfg *Config, poolCfg *pgxpool.Config) (*App, error) {
 // lux.Tx.
 func (a *App) DB() *bun.DB { return a.db }
 
-// Close waits for background mail sends and stops the job runner after the job in flight, then
-// closes the database and the cache store; Run does it on shutdown.
+// Close stops the job runner after the jobs in flight, then closes the database and the cache
+// store; Run does it on shutdown.
 func (a *App) Close() {
 	a.endStreams()
 	a.stopJobs()
-	a.mailWG.Wait()
 	a.jobLog.close()
 	_ = a.db.Close()
 	a.pool.Close()
@@ -367,14 +367,17 @@ func (w *missWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-// Migrate creates missing tables, columns and indexes for every registered model, lux_kv (see
-// KV) and lux_jobs (see Job), then runs the OnMigrate steps.
+// Migrate creates lux_kv (see KV) and lux_jobs (see Job), runs the Migrations, creates missing
+// tables, columns and indexes for every registered model, then runs the OnMigrate steps.
 func (a *App) Migrate(ctx context.Context) error {
 	if err := migrateKV(ctx, a.pool); err != nil {
 		return fmt.Errorf("lux: migrate lux_kv: %w", err)
 	}
 	if err := migrateJobs(ctx, a.pool); err != nil {
 		return fmt.Errorf("lux: migrate lux_jobs: %w", err)
+	}
+	if err := a.runMigrations(ctx); err != nil {
+		return err
 	}
 	for _, s := range a.models {
 		if err := migrate(ctx, a.pool, s); err != nil {

@@ -61,9 +61,12 @@ type jobRow struct {
 	Waiting int        // rows scheduled or failed, to run again
 }
 
-// ScheduleText is "every 1h" or "on demand".
+// ScheduleText is "every 1h", "cron 0 4 * * *" or "on demand".
 func (r jobRow) ScheduleText() string {
-	if r.Every > 0 {
+	switch {
+	case r.Cron != "":
+		return "cron " + r.Cron
+	case r.Every > 0:
 		return "every " + roundDuration(r.Every)
 	}
 	return "on demand"

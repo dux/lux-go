@@ -12,7 +12,7 @@ func (k *KV) Throttle(ctx context.Context, key string, n, limit int64, window ti
 	if err != nil || total <= limit {
 		return 0, err
 	}
-	return max(time.Until(until), time.Second), nil
+	return max(until.Sub(k.now()), time.Second), nil
 }
 
 // Throttle adds n to key's window total (KV.Throttle) and answers Invalid(msg) once it is over

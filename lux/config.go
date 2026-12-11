@@ -3,10 +3,12 @@ package lux
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/mail"
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,9 +73,10 @@ type Config struct {
 	// the job viewer
 	AdminEmails []string `yaml:"admin_emails"`
 	Jobs        struct {
-		Path      string `yaml:"path"`      // the job viewer; "" = none
-		Subdomain string `yaml:"subdomain"` // the viewer answers only on <subdomain>.<host>; "" = every host
-		Log       string `yaml:"log"`       // the job log; "" = off
+		Path      string         `yaml:"path"`      // the job viewer; "" = none
+		Subdomain string         `yaml:"subdomain"` // the viewer answers only on <subdomain>.<host>; "" = every host
+		Log       string         `yaml:"log"`       // the job log; "" = off
+		Queues    map[string]int `yaml:"queues"`    // queue name -> jobs it runs at once (JobOpts.Queue)
 	} `yaml:"jobs"`
 }
 
@@ -108,6 +111,9 @@ mail:
 jobs:
   path: /lux/jobs
   log: log/lux_job.log
+  queues:
+    default: 1
+    mail: 4
 `
 
 func (c *Config) luxConfig() *Config { return c }
@@ -279,6 +285,11 @@ func (c *Config) check() error {
 	}
 	if p := c.Jobs.Path; p != "" && (!strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/")) {
 		errs = append(errs, fmt.Errorf("config: jobs.path must start with / and not end with one, got %q", p))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Jobs.Queues)) {
+		if n := c.Jobs.Queues[name]; n < 1 {
+			errs = append(errs, fmt.Errorf("config: jobs.queues.%s must be at least 1, got %d", name, n))
+		}
 	}
 	return errors.Join(errs...)
 }

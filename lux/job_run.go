@@ -1,9 +1,10 @@
 package lux
 
 // The job runner (LuxJob.run). One runner works per database schema: the serving process that
-// holds the Postgres advisory lock runs the due jobs one after another, the others stand by and
-// take the lock over when that process goes (Postgres frees it with the connection). Listen hands
-// it the lux_jobs notifications AddJob sends, so an added job starts at once.
+// holds the Postgres advisory lock runs the due jobs, each queue (jobs.queues) as many at once as
+// it allows, and the others stand by and take the lock over when that process goes (Postgres
+// frees it with the connection). Listen hands it the lux_jobs notifications AddJob sends, so an
+// added job starts at once.
 
 import (
 	"context"
@@ -13,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,10 +63,12 @@ func (a *App) queryJobs(ctx context.Context, sql string, args ...any) ([]*jobRec
 }
 
 type jobRunner struct {
-	app  *App
-	stop context.CancelFunc
-	done chan struct{}
-	wake chan struct{}
+	app     *App
+	stop    context.CancelFunc
+	done    chan struct{}
+	wake    chan struct{}
+	slots   map[string]chan struct{} // per queue, one entry per running job
+	running sync.WaitGroup
 }
 
 // startJobs starts the runner when the app has jobs; Run calls it.
@@ -76,7 +80,13 @@ func (a *App) startJobs() {
 		slog.Warn("lux: no admin_emails, so nobody can open the job viewer", "path", a.Config.Jobs.Path)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	r := &jobRunner{app: a, stop: stop, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	r := &jobRunner{app: a, stop: stop, done: make(chan struct{}), wake: make(chan struct{}, 1), slots: map[string]chan struct{}{}}
+	for _, j := range a.jobs {
+		if r.slots[j.Queue] == nil {
+			// lux_mail's queue may be missing from a hand-built config
+			r.slots[j.Queue] = make(chan struct{}, max(1, a.Config.Jobs.Queues[j.Queue]))
+		}
+	}
 	a.runner.Store(r)
 	go func() {
 		defer close(r.done)
@@ -84,9 +94,9 @@ func (a *App) startJobs() {
 	}()
 }
 
-// stopJobs stops the runner after the job in flight, which runs to its end or its timeout as
-// LuxJob's does; a process killed before that leaves the job running, and the next runner queues
-// it again.
+// stopJobs stops the runner after the jobs in flight, which run to their end or their timeout as
+// LuxJob's do; a process killed before that leaves them running, and the next runner queues them
+// again.
 func (a *App) stopJobs() {
 	if r := a.runner.Swap(nil); r != nil {
 		r.stop()
@@ -97,10 +107,15 @@ func (a *App) stopJobs() {
 // jobNotified takes a lux_jobs notification from Listen.
 func (a *App) jobNotified() {
 	if r := a.runner.Load(); r != nil {
-		select {
-		case r.wake <- struct{}{}:
-		default:
-		}
+		r.poke()
+	}
+}
+
+// poke wakes the runner: a job was added or a queue slot came free.
+func (r *jobRunner) poke() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -135,13 +150,15 @@ func (r *jobRunner) hold(ctx context.Context, standby *bool) error {
 	}
 	// the lock lives as long as this connection, so it never goes back to the pool
 	defer func() { _ = conn.Hijack().Close(context.Background()) }()
+	// runs first: no job of this runner is left running when the lock goes
+	defer r.running.Wait()
 	*standby = false
 	slog.Info("lux: jobs: runner started", "jobs", strings.Join(r.app.jobOrder, ", "))
 	if err := r.app.prepareJobs(ctx); err != nil {
 		return err
 	}
 	for {
-		r.app.processJobs(ctx)
+		r.dispatch(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -149,7 +166,7 @@ func (r *jobRunner) hold(ctx context.Context, standby *bool) error {
 		if _, err := conn.Exec(ctx, "SELECT 1"); err != nil {
 			return err
 		}
-		wait, err := r.app.nextJobWake(ctx)
+		wait, err := r.nextWake(ctx)
 		if err != nil {
 			return err
 		}
@@ -165,81 +182,168 @@ func (r *jobRunner) hold(ctx context.Context, standby *bool) error {
 // prepareJobs runs when a runner takes the lock: a job still marked running was cut off by a kill
 // or a deploy and is queued again, and every recurring job gets its row.
 func (a *App) prepareJobs(ctx context.Context) error {
-	tag, err := a.pool.Exec(ctx, "UPDATE lux_jobs SET status_sid = $1, run_at = $2 WHERE status_sid = $3", jobScheduled, now(), jobRunning)
+	tag, err := a.pool.Exec(ctx, "UPDATE lux_jobs SET status_sid = $1, run_at = $2 WHERE status_sid = $3", jobScheduled, a.Now(), jobRunning)
 	if err != nil {
 		return err
 	}
 	if n := tag.RowsAffected(); n > 0 {
 		slog.Info("lux: jobs: queued interrupted jobs again", "count", n)
 	}
+	return a.recurringRows(ctx)
+}
+
+// recurringRows gives every recurring job without a row its row, due at its firstRun.
+func (a *App) recurringRows(ctx context.Context) error {
+	n := a.Now()
 	for _, name := range a.jobOrder {
-		if a.jobs[name].Every == 0 {
+		j := a.jobs[name]
+		if !j.recurring() {
 			continue
 		}
 		if _, err := a.pool.Exec(ctx, `INSERT INTO lux_jobs (ref, name, run_at, created_at, updated_at)
-			SELECT $1, $2, $3, $3, $3 WHERE NOT EXISTS (SELECT 1 FROM lux_jobs WHERE name = $2)`, newRef(), name, now()); err != nil {
+			SELECT $1, $2, $3, $4, $4 WHERE NOT EXISTS (SELECT 1 FROM lux_jobs WHERE name = $2)`, newRef(), name, j.firstRun(n), n); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// processJobs runs every due job, oldest run_at first, one after another; once ctx ends it stops
-// before the next one.
-func (a *App) processJobs(ctx context.Context) {
-	due, err := a.queryJobs(ctx, `SELECT `+jobColumns+` FROM lux_jobs
-		WHERE run_at <= $1 AND status_sid NOT IN ($2, $3) ORDER BY run_at, created_at`, now(), jobRunning, jobDead)
+// dueJobs are the rows to run now, oldest run_at first.
+func (a *App) dueJobs(ctx context.Context) ([]*jobRecord, error) {
+	return a.queryJobs(ctx, `SELECT `+jobColumns+` FROM lux_jobs
+		WHERE run_at <= $1 AND status_sid NOT IN ($2, $3) ORDER BY run_at, created_at`, a.Now(), jobRunning, jobDead)
+}
+
+// dispatch starts every due job its queue has room for, each in its own goroutine, oldest run_at
+// first; a queue that is full keeps its rows for a later pass, in their order. Once ctx ends it
+// starts no more.
+func (r *jobRunner) dispatch(ctx context.Context) {
+	a := r.app
+	due, err := a.dueJobs(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("lux: jobs: due", "err", err)
 		}
 		return
 	}
+	full := map[string]bool{}
 	for _, rec := range due {
 		if ctx.Err() != nil {
 			return
 		}
-		a.runJob(rec)
+		j := a.jobs[rec.Name]
+		if j == nil {
+			a.dropUnknownJob(rec)
+			continue
+		}
+		slots := r.slots[j.Queue]
+		if full[j.Queue] {
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			full[j.Queue] = true
+			continue
+		}
+		claimed, err := a.claimJob(j, rec)
+		if !claimed {
+			if err != nil {
+				slog.Error("lux: jobs: start", "job", rec.Name, "err", err)
+			}
+			<-slots
+			continue
+		}
+		r.running.Add(1)
+		go func() {
+			defer func() {
+				<-slots
+				r.running.Done()
+				r.poke()
+			}()
+			a.workJob(j, rec)
+		}()
 	}
 }
 
-// nextJobWake is how long the runner sleeps: until the next job is due, within minJobWake and
-// maxJobWake.
-func (a *App) nextJobWake(ctx context.Context) (time.Duration, error) {
+// nextWake is how long the runner sleeps: until the next job of a queue with room is due, within
+// minJobWake and maxJobWake. A full queue wakes the runner when one of its jobs ends.
+func (r *jobRunner) nextWake(ctx context.Context) (time.Duration, error) {
+	var names []string
+	for name, j := range r.app.jobs {
+		if slots := r.slots[j.Queue]; len(slots) < cap(slots) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return maxJobWake, nil
+	}
 	var next *time.Time
-	err := a.pool.QueryRow(ctx, "SELECT min(run_at) FROM lux_jobs WHERE status_sid NOT IN ($1, $2)", jobRunning, jobDead).Scan(&next)
+	err := r.app.pool.QueryRow(ctx, "SELECT min(run_at) FROM lux_jobs WHERE status_sid NOT IN ($1, $2) AND name = ANY($3)",
+		jobRunning, jobDead, names).Scan(&next)
 	if err != nil || next == nil {
 		return maxJobWake, err
 	}
-	return min(max(time.Until(*next), minJobWake), maxJobWake), nil
+	return min(max(next.Sub(r.app.Now()), minJobWake), maxJobWake), nil
 }
 
-// runJob runs one due row and records how it ended. Its run_at moves to the next run before the
-// job starts (Every later, an hour for a one-off), so a row is never picked twice.
-func (a *App) runJob(rec *jobRecord) {
+// WorkJobs runs every due job here and now, one after another, as the runner would (each row
+// claimed, how it ended recorded on it), until none is due, so jobs those jobs add run too. It is
+// for tests: with SetClock it runs recurring jobs as their time comes, and mail sent with c.Mail
+// lands in SentMail. Recurring jobs get their rows first; the error is the database's, a job's
+// failure is recorded on its row.
+func (a *App) WorkJobs(ctx context.Context) error {
+	if err := a.recurringRows(ctx); err != nil {
+		return err
+	}
+	for {
+		due, err := a.dueJobs(ctx)
+		if err != nil || len(due) == 0 {
+			return err
+		}
+		for _, rec := range due {
+			j := a.jobs[rec.Name]
+			if j == nil {
+				a.dropUnknownJob(rec)
+				continue
+			}
+			claimed, err := a.claimJob(j, rec)
+			if err != nil {
+				return err
+			}
+			if claimed {
+				a.workJob(j, rec)
+			}
+		}
+	}
+}
+
+// dropUnknownJob deletes a row whose job is no longer registered.
+func (a *App) dropUnknownJob(rec *jobRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), jobWriteWait)
 	defer cancel()
-	j := a.jobs[rec.Name]
-	if j == nil {
-		slog.Error("lux: jobs: no such job, its row is deleted", "job", rec.Name, "ref", rec.Ref)
-		if _, err := a.pool.Exec(ctx, "DELETE FROM lux_jobs WHERE ref = $1", rec.Ref); err != nil {
-			slog.Error("lux: jobs: delete", "job", rec.Name, "err", err)
-		}
-		return
+	slog.Error("lux: jobs: no such job, its row is deleted", "job", rec.Name, "ref", rec.Ref)
+	if _, err := a.pool.Exec(ctx, "DELETE FROM lux_jobs WHERE ref = $1", rec.Ref); err != nil {
+		slog.Error("lux: jobs: delete", "job", rec.Name, "err", err)
 	}
-	start := now()
-	next := start.Add(jobLater)
-	if j.Every > 0 {
-		next = start.Add(j.Every)
-	}
+}
+
+// claimJob marks a due row running and moves its run_at to the next run (nextRun), so a row is
+// never picked twice; false when another runner took it first.
+func (a *App) claimJob(j *job, rec *jobRecord) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), jobWriteWait)
+	defer cancel()
+	start := a.Now()
 	tag, err := a.pool.Exec(ctx, "UPDATE lux_jobs SET status_sid = $2, run_at = $3, updated_at = $4 WHERE ref = $1 AND status_sid <> $2",
-		rec.Ref, jobRunning, next, start)
-	if err != nil || tag.RowsAffected() == 0 {
-		if err != nil {
-			slog.Error("lux: jobs: start", "job", rec.Name, "err", err)
-		}
-		return
+		rec.Ref, jobRunning, j.nextRun(start), start)
+	if err != nil {
+		return false, err
 	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// workJob runs a claimed row and records how it ended.
+func (a *App) workJob(j *job, rec *jobRecord) {
 	response, runErr := a.execJob(context.Background(), j, rec.Opts, nil)
 	if err := a.finishJob(j, rec, response, runErr); err != nil {
 		slog.Error("lux: jobs: finish", "job", rec.Name, "ref", rec.Ref, "err", err)
@@ -282,7 +386,7 @@ func expectedJobError(err error) bool {
 func (a *App) finishJob(j *job, rec *jobRecord, response string, runErr error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), jobWriteWait)
 	defer cancel()
-	n := now()
+	n := a.Now()
 	switch {
 	case runErr == nil:
 		response = cutRunes(response, maxJobResponse)
@@ -291,10 +395,10 @@ func (a *App) finishJob(j *job, rec *jobRecord, response string, runErr error) e
 			line = "done"
 		}
 		if string(rec.Opts) != "{}" {
-			line += " - " + string(rec.Opts)
+			line += " - " + truncate(string(rec.Opts), maxJobLogOpts)
 		}
 		a.logJob(j.Name, line, nil)
-		if j.Every == 0 {
+		if !j.recurring() {
 			_, err := a.pool.Exec(ctx, "DELETE FROM lux_jobs WHERE ref = $1", rec.Ref)
 			return err
 		}

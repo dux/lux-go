@@ -177,3 +177,24 @@ func TestKVIncrUntil(t *testing.T) {
 		t.Errorf("after expiry = %d until %v %v", n, until, err)
 	}
 }
+
+// Expiry follows the app's clock, so a test moves time instead of sleeping.
+func TestKVFollowsTheClock(t *testing.T) {
+	app := newApp(t, nil, nil)
+	kv, ctx := app.KV(), context.Background()
+	at := time.Now()
+	app.SetClock(func() time.Time { return at })
+	if err := kv.Set(ctx, "k", []byte("v"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if wait, err := kv.Throttle(ctx, "t", 2, 1, time.Minute); err != nil || wait != time.Minute {
+		t.Fatalf("throttle over the limit = %s, %v, want the whole minute", wait, err)
+	}
+	at = at.Add(2 * time.Minute)
+	if _, ok, err := kv.Get(ctx, "k"); ok || err != nil {
+		t.Errorf("a key past its ttl: ok %v, err %v", ok, err)
+	}
+	if wait, err := kv.Throttle(ctx, "t", 1, 1, time.Minute); err != nil || wait != 0 {
+		t.Errorf("throttle in a new window = %s, %v, want 0", wait, err)
+	}
+}

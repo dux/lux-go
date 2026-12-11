@@ -39,9 +39,6 @@ func newRef() string {
 	return string(out)
 }
 
-// now matches what Postgres stores: UTC, microsecond precision.
-func now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
-
 // Find loads T by ref and checks the Read policy.
 func Find[T any, PT interface {
 	*T
@@ -270,7 +267,7 @@ func (c *Ctx) Create(obj Model) error {
 	if rec.CreatorRef != "" && rec.CreatorRef != c.UserRef() && !c.system {
 		return forbiddenField("creator_ref", "can't be set")
 	}
-	rec.CreatedAt = now()
+	rec.CreatedAt = c.App.Now()
 	rec.UpdatedAt = rec.CreatedAt
 	if rec.CreatorRef == "" {
 		rec.CreatorRef = c.UserRef()
@@ -306,7 +303,7 @@ func (c *Ctx) Update(obj Model) error {
 		}
 	}
 	saved := *rec
-	rec.UpdatedAt = now()
+	rec.UpdatedAt = c.App.Now()
 	if c.UserRef() != "" {
 		rec.UpdaterRef = c.UserRef()
 	}
@@ -577,7 +574,7 @@ func Touch[T any, PT interface {
 		return nil
 	}
 	ctx := c.Context()
-	if _, err := c.DB().NewUpdate().Table(s.table).Set("updated_at = ?", now()).Where("ref IN (?)", bun.List(valid)).Exec(ctx); err != nil {
+	if _, err := c.DB().NewUpdate().Table(s.table).Set("updated_at = ?", c.App.Now()).Where("ref IN (?)", bun.List(valid)).Exec(ctx); err != nil {
 		return err
 	}
 	for _, ref := range valid {

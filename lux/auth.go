@@ -177,7 +177,7 @@ func (c *Ctx) LogoutAll() error {
 	// version
 	_, err := c.write(us.s, ref, nil, Update, false, func(ctx context.Context, tx bun.Tx) (sql.Result, error) {
 		return tx.NewUpdate().Table(us.s.table).
-			Set("session_version = session_version + 1").Set("updated_at = ?", now()).
+			Set("session_version = session_version + 1").Set("updated_at = ?", c.App.Now()).
 			Where("ref = ?", ref).Exec(ctx)
 	})
 	if err != nil {
@@ -307,7 +307,7 @@ func (a *App) serveAuthCog(c *Ctx) error {
 func challenges(c *Ctx) []challenge {
 	var list []challenge
 	c.Session().Get(authKey, &list)
-	now := time.Now().Unix()
+	now := c.App.Now().Unix()
 	live := list[:0]
 	for _, ch := range list {
 		if ch.Exp > now {
@@ -336,7 +336,7 @@ func (a *App) authStart(c *Ctx) error {
 		State: state,
 		Dest:  dest,
 		To:    SafeRedirect(r.URL.Query().Get("redirect_to"), a.Config.Auth.Path),
-		Exp:   time.Now().Add(stateTTL).Unix(),
+		Exp:   a.Now().Add(stateTTL).Unix(),
 	})
 	if len(list) > maxChallenges {
 		list = list[len(list)-maxChallenges:]

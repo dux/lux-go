@@ -17,11 +17,11 @@ type listSummaryOpts struct {
 }
 
 func registerJobs(app *lux.App) {
-	lux.Job(app, "purge_done", lux.JobOpts{Every: 24 * time.Hour},
+	lux.Job(app, "purge_done", lux.JobOpts{Cron: "0 4 * * *"},
 		func(c *lux.Ctx, _ struct{}) (string, error) {
 			var lists []string
 			_, err := c.DB().NewDelete().Model((*Todo)(nil)).
-				Where("done").Where("updated_at < ?", time.Now().Add(-purgeDoneAfter)).
+				Where("done").Where("updated_at < ?", c.App.Now().Add(-purgeDoneAfter)).
 				Returning("list_ref").Exec(c.Context(), &lists)
 			if err != nil {
 				return "", err

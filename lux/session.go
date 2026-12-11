@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // Session is the request's session: a JSON map sealed (AES-256-GCM) into the one cookie named
@@ -112,7 +111,7 @@ func (a *App) openSession(r *http.Request) *Session {
 		}
 		payload, err := a.aead.Open(nil, box[:size], box[size:], nil)
 		var p sealed
-		if err != nil || json.Unmarshal(payload, &p) != nil || p.Exp <= time.Now().Unix() {
+		if err != nil || json.Unmarshal(payload, &p) != nil || p.Exp <= a.Now().Unix() {
 			continue
 		}
 		s.values = p.Values
@@ -139,7 +138,7 @@ func (a *App) writeSession(w http.ResponseWriter, r *http.Request, s *Session) {
 		}
 		cookie.MaxAge = -1
 	} else {
-		value, err := a.seal(sealed{Exp: time.Now().Add(cfg.SessionTTL).Unix(), Values: s.values})
+		value, err := a.seal(sealed{Exp: a.Now().Add(cfg.SessionTTL).Unix(), Values: s.values})
 		if err != nil {
 			slog.Error("lux: write session", "err", err)
 			return
