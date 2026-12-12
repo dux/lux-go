@@ -117,6 +117,41 @@ func TestLocaleOff(t *testing.T) {
 	}
 }
 
+// GET /_lux_/locale/<topic>/<lang>.json is the topic in lang over the default language, revalidated
+// by its ETag.
+func TestServeLocale(t *testing.T) {
+	app := localeApp(t)
+	get := func(path, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	rec := get("/_lux_/locale/auth/hr.json", "")
+	if want := `{"hello":"Bok %{name}","only_en":"English","title":"Prijava"}`; rec.Code != 200 || rec.Body.String() != want {
+		t.Fatalf("hr = %d %q, want %q", rec.Code, rec.Body.String(), want)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" || rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Errorf("hr headers = %v", rec.Header())
+	}
+	if rec := get("/_lux_/locale/auth/hr.json", etag); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Errorf("revalidated = %d %q, want 304", rec.Code, rec.Body.String())
+	}
+	if rec := get("/_lux_/locale/auth/en.json", etag); rec.Code != 200 || rec.Header().Get("ETag") == etag {
+		t.Errorf("en with hr's ETag = %d, ETag %q", rec.Code, rec.Header().Get("ETag"))
+	}
+	for _, path := range []string{"/_lux_/locale/auth/de.json", "/_lux_/locale/auth/hr", "/_lux_/locale/nope/en.json", "/_lux_/locale/auth/..%2Fauth%2Fen.json"} {
+		if rec := get(path, ""); rec.Code != 404 {
+			t.Errorf("%s = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
 func TestLocaleConfig(t *testing.T) {
 	if _, err := loadTest(t, "test", baseYAML+"  locale:\n    available: [hr, de]\n"); err == nil || !strings.Contains(err.Error(), `locale.default "en" must be one of locale.available`) {
 		t.Errorf("default outside available = %v", err)

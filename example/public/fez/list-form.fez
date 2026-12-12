@@ -25,7 +25,7 @@
 
     async remove() {
       const list = this.props.list
-      if (!confirm('Delete the list "' + list.name + '" and all its todos?')) return
+      if (!confirm(t('todo.list_form.confirm_delete', { name: list.name }))) return
       try {
         await api('list/delete', { ref: list.ref })
         Dialog.close({ deleted: true })
@@ -65,14 +65,14 @@
 
 <form>
   <label>
-    Name
+    {t('todo.list_form.name')}
     <input type="text" name="name" value={props.list.name} minlength="2" maxlength="80" required fez:this="nameInput" />
   </label>
   <div class="actions">
     {#if props.owner}
-      <button type="button" class="link danger delete" onclick="fez.remove()">Delete list</button>
+      <button type="button" class="link danger delete" onclick="fez.remove()">{t('todo.list_form.delete')}</button>
     {/if}
-    <button type="button" class="btn secondary" onclick="Dialog.close()">Cancel</button>
-    <button class="btn">Save</button>
+    <button type="button" class="btn secondary" onclick="Dialog.close()">{t('todo.form.cancel')}</button>
+    <button class="btn">{t('todo.form.save')}</button>
   </div>
 </form>

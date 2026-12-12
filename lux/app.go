@@ -60,6 +60,7 @@ type App struct {
 
 	translations     *locale.Catalog // built by locales on first use
 	translationsOnce sync.Once
+	localePacks      sync.Map // "<topic>/<lang>" -> *localePack, production only
 	loadOnce         sync.Once
 	loadErr          error
 	sentMail         sentMail                         // test mail (SentMail)
@@ -226,6 +227,7 @@ func (a *App) Handler() http.Handler {
 	a.mux.Handle("POST /api/{model}/{action}", a.wrap(a.serveAction))
 	a.mux.Handle("/api/", a.wrap(a.serveAPINotFound))
 	a.mux.Handle("GET "+streamPath, a.wrap(a.serveStream))
+	a.mux.Handle("GET "+localePath+"{topic}/{file}", a.wrap(a.serveLocale))
 	if a.Config.Auth.Path != "" {
 		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}

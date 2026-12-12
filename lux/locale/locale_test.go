@@ -1,6 +1,7 @@
 package locale
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,6 +83,15 @@ func TestT(t *testing.T) {
 		}
 		if got := cat.Keys("auth", "de"); got != nil {
 			t.Errorf("reload=%v Keys without a file = %q", reload, got)
+		}
+		if got, want := cat.Topic("main", "hr"), map[string]string{"profile.title": "Profil", "greet": "%{name} is here", "terms": "Line one\nline two\n", "version": "1.0", "answer": "yes", "empty": "", "none": ""}; !maps.Equal(got, want) {
+			t.Errorf("reload=%v Topic(main, hr) = %q, want %q", reload, got, want)
+		}
+		// nope/../auth/en.txt would be auth/en.txt
+		for _, args := range [][2]string{{"nope", "en"}, {"..", "en"}, {"nope", "../auth/en"}} {
+			if got := cat.Topic(args[0], args[1]); got != nil {
+				t.Errorf("reload=%v Topic(%q, %q) = %q, want nil", reload, args[0], args[1], got)
+			}
 		}
 	}
 }

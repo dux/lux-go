@@ -2,6 +2,7 @@
   <ul>
     <li>App shell: header, the AuthCog sign-in card for guests, the lists layout for users</li>
     <li>Loads <code>app/info</code> (public, CSRF-exempt: it hands out the CSRF token for <code>api()</code> and the logout form) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
+    <li>Sets <code>&lt;html lang&gt;</code> to the request's locale from <code>app/info</code> and loads the <code>todo</code> translations before the first render; the header links to the other locales (<code>/hr/</code> switches and is remembered in the session)</li>
     <li>Debug toggle (development only) flips <code>globalState.debug</code>, remembered in localStorage</li>
   </ul>
 </info>
@@ -20,6 +21,8 @@
       await act(async () => {
         const info = await api('app/info')
         window.csrfToken = info.csrf
+        document.documentElement.lang = info.locale
+        await loadLocale('todo')
         document.title = info.name + ' - lux-go example'
         this.globalState.info = info
         this.globalState.debug = info.dev && Fez.localStorage.get('debug', false)
@@ -37,7 +40,7 @@
 
     async rename() {
       const me = this.globalState.me
-      const name = prompt('Your name', me.name)
+      const name = prompt(t('todo.app.your_name'), me.name)
       if (name === null || name === me.name) return
       await act(async () => {
         this.globalState.me = await api('user/update', { ref: me.ref, updated_at: toISO(me.updated_at), name })
@@ -51,6 +54,17 @@
         await api('auth/logout_all')
         location.reload()
       })
+    }
+
+    get otherLocales() {
+      const info = this.globalState.info
+      return info.locales.filter((lang) => lang !== info.locale)
+    }
+
+    // the current page under /<lang>, without the prefix it may have been opened with (/hr/)
+    localeHref(lang) {
+      const prefix = new RegExp('^/(' + this.globalState.info.locales.join('|') + ')(?=/|$)')
+      return '/' + lang + location.pathname.replace(prefix, '') + location.hash
     }
 
     get signInHref() {
@@ -164,10 +178,11 @@
   }
 </style>
 
+{#if state.ready}
 <header>
   <span class="brand">{globalState.info ? globalState.info.name : 'Todos'}</span>
   {#if globalState.me}
-    <button class="user" title="Rename yourself" onclick="fez.rename()">
+    <button class="user" title={t('todo.app.rename')} onclick="fez.rename()">
       {#if globalState.me.avatar}
         <img class="avatar" src={globalState.me.avatar} alt="" />
       {:else}
@@ -176,17 +191,23 @@
       <span>{globalState.me.name || globalState.me.email}</span>
     </button>
     {#if globalState.debug}
-      <button class="dbg" title="Show your exports" onclick="Debug.open('user', '{globalState.me.ref}')">\{ \}</button>
+      <button class="dbg" title={t('todo.app.my_exports')} onclick="Debug.open('user', '{globalState.me.ref}')">\{ \}</button>
     {/if}
     {#if globalState.info.dev}
-      <button class="link toggle" class:on={globalState.debug} title="Show the exports of every object" onclick="fez.toggleDebug()">Debug</button>
+      <button class="link toggle" class:on={globalState.debug} title={t('todo.app.debug_title')} onclick="fez.toggleDebug()">{t('todo.app.debug')}</button>
     {/if}
-    <form method="post" action="/logout"><input type="hidden" name="_csrf" value={globalState.info.csrf} /><button class="link">Log out</button></form>
-    <button class="link danger" title="Ends the session on every device" onclick="fez.logoutAll()">Log out everywhere</button>
+    <form method="post" action="/logout"><input type="hidden" name="_csrf" value={globalState.info.csrf} /><button class="link">{t('todo.app.log_out')}</button></form>
+    <button class="link danger" title={t('todo.app.log_out_all_title')} onclick="fez.logoutAll()">{t('todo.app.log_out_all')}</button>
   {/if}
-  <a class="link" href="/about">About</a>
-  <a class="link direct" href="/api">API</a>
+  <a class="link" href="/about">{t('todo.app.about')}</a>
+  <a class="link direct" href="/api">{t('todo.app.api')}</a>
+  {#if globalState.info}
+    {#each otherLocales as lang}
+      <a class="link lang direct" href={localeHref(lang)}>{lang}</a>
+    {/each}
+  {/if}
 </header>
+{/if}
 
 {#if !state.ready}
   <div></div>
@@ -197,16 +218,16 @@
   </div>
 {:else if globalState.info}
   <div class="panel signin">
-    <h1>Shared todo lists</h1>
-    <p>A small demo app built on lux-go.</p>
+    <h1>{t('todo.sign_in.title')}</h1>
+    <p>{t('todo.sign_in.intro')}</p>
     <div class="actions">
-      <a class="btn direct" href={signInHref}>Sign in with AuthCog</a>
+      <a class="btn direct" href={signInHref}>{t('todo.sign_in.authcog')}</a>
       {#if globalState.info.dev}
-        <a class="btn secondary direct" href="/?uref=dev@example.com">Continue as Dev User</a>
+        <a class="btn secondary direct" href="/?uref=dev@example.com">{t('todo.sign_in.dev')}</a>
       {/if}
     </div>
     {#if globalState.info.dev}
-      <p class="note">Dev login works in development from localhost only.</p>
+      <p class="note">{t('todo.sign_in.dev_note')}</p>
     {/if}
   </div>
 {/if}

@@ -1,0 +1,59 @@
+app:
+  rename: Promijeni ime
+  your_name: Tvoje ime
+  my_exports: Prikaži svoje izvoze
+  debug: Debug
+  debug_title: Prikaži izvoze svakog objekta
+  log_out: Odjava
+  log_out_all: Odjava svugdje
+  log_out_all_title: Završava sesiju na svakom uređaju
+  about: O aplikaciji
+  api: API
+sign_in:
+  title: Zajednički popisi zadataka
+  intro: Mala demo aplikacija napravljena na lux-go.
+  authcog: Prijava putem AuthCoga
+  dev: Nastavi kao Dev User
+  dev_note: Dev prijava radi samo u razvoju, s localhosta.
+lists:
+  title: Popisi
+  shared: dijeljeno
+  more: Učitaj još
+  new: Novi popis
+  add: Dodaj
+list:
+  empty: Napravi popis za početak.
+  edit: Uredi popis
+  exports: Prikaži izvoze ovog popisa
+  text: Tekst
+  copy_link: Kopiraj poveznicu
+  copy_link_title: Kopiraj poveznicu koja prvo traži prijavu
+  link_copied: Poveznica kopirana
+  shared_by: Dijele %{names}
+  only_you: Samo ti
+  new_todo: Što treba napraviti?
+  due_optional: Rok (neobavezno)
+  add: Dodaj
+  edit_todo: Uredi zadatak
+  todo_exports: Prikaži izvoze ovog zadatka
+  due: rok %{date}
+  left: "Preostalo: %{count}"
+  check_all: Označi sve
+  checked: "Označeno: %{count}"
+  clear_done: Obriši gotove
+  deleted: "Obrisano: %{count}"
+  share_label: Podijeli s nekim tko se već prijavio
+  share: Podijeli
+  shared: Podijeljeno
+todo_form:
+  title: Naslov
+  due: Rok (prazno za bez roka)
+  done: Gotovo
+  delete: Obriši
+list_form:
+  name: Naziv
+  delete: Obriši popis
+  confirm_delete: Obrisati popis "%{name}" i sve njegove zadatke?
+form:
+  cancel: Odustani
+  save: Spremi

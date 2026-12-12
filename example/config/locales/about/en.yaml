@@ -1,0 +1,14 @@
+# the server-rendered pages: the layout and /about, through c.T and {{.T "about.<key>"}}
+title: About
+sign_in: Sign in
+intro: "%{name} is a small demo of lux-go: shared todo lists with AuthCog sign-in, a JSON API and a Fez UI."
+view: "This page is %{view}: the route calls c.Render and lux wraps it in %{layout}; app.Before and the route fill c.Var, and its text comes from config/locales/about."
+name: Name
+email: Email
+provider: Signed in with
+signed_out: You are not signed in.
+sign_in_to_see: Sign in with AuthCog to see your name and email here.
+dev: "Development mode:"
+api_guide: API guide
+cache_stats: cache stats
+back: Back to your lists

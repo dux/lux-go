@@ -127,8 +127,12 @@ func parse(paths []string) (map[string]string, error) {
 }
 
 // keys is the table of topic in lang, nil when it has none. With reload a broken file is logged
-// once per change and has no keys, so its lookups show the [key] marker.
+// once per change and has no keys, so its lookups show the [key] marker. A topic or language that
+// is not a plain name (empty, or with a dot or a slash) has none: it may come from a request path.
 func (l *Catalog) keys(topic, lang string) map[string]string {
+	if !plainName(topic) || !plainName(lang) {
+		return nil
+	}
 	id := topic + "/" + lang
 	if !l.reload {
 		if l.Load() != nil {
@@ -179,6 +183,24 @@ func (l *Catalog) T(lang, key string, args ...any) string {
 		}
 	}
 	return val
+}
+
+// Topic is every key T finds in topic for lang: the default language's keys overlaid by lang's
+// own, in a new map, nil when there are none. It is the table a client translates from.
+func (l *Catalog) Topic(topic, lang string) map[string]string {
+	out := map[string]string{}
+	if lang != l.def {
+		maps.Copy(out, l.keys(topic, l.def))
+	}
+	maps.Copy(out, l.keys(topic, lang))
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func plainName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, `./\`)
 }
 
 // Keys is the sorted keys of topic in lang from its own file, without the default language's,

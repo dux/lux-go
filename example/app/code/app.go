@@ -365,8 +365,8 @@ func registerActions(app *lux.App) {
 	// the static index.html has no CSRF meta tag, so its first call fetches the token here: exempt,
 	// and harmless, since it changes nothing and other sites cannot read the answer
 	app.CSRFExempt("/api/app/info")
-	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, the CSRF token and the current user (short export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
-		info := map[string]any{"name": c.Var["app_name"], "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "csrf": c.CSRF(), "user": nil}
+	lux.API(app, lux.Spec{Name: "app/info", Summary: "What the UI needs before sign-in: the app name, whether dev login is on, the CSRF token, the request's locale and the available ones, and the current user (short export) or null.", Public: true}, func(c *lux.Ctx, _ struct{}) (any, error) {
+		info := map[string]any{"name": c.Var["app_name"], "dev": cfg.Dev(), "sign_in": cfg.Auth.Path, "csrf": c.CSRF(), "locale": c.Locale(), "locales": cfg.Locale.Available, "user": nil}
 		if u := lux.CurrentUser[User](c); u != nil {
 			short, err := lux.Short(c, u)
 			if err != nil {
@@ -487,7 +487,7 @@ func registerRoutes(app *lux.App) {
 	})
 
 	app.Get("/about", func(c *lux.Ctx) error {
-		c.Var["title"] = "About"
+		c.Var["title"] = c.T("about.title")
 		return c.Render("main/about")
 	})
 

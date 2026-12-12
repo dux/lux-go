@@ -51,7 +51,7 @@
 
     async edit(ref) {
       const error = await act(async () => {
-        const result = await Dialog.open('todo-form', { todo: this.todo(ref) }, { title: 'Edit todo' })
+        const result = await Dialog.open('todo-form', { todo: this.todo(ref) }, { title: t('todo.list.edit_todo') })
         if (result?.deleted) this.state.todos = this.state.todos.filter((t) => t.ref !== ref)
         else if (result) Object.assign(this.todo(ref), result.saved)
       })
@@ -60,7 +60,7 @@
 
     async editList() {
       const error = await act(async () => {
-        const result = await Dialog.open('list-form', { list: this.state.list, owner: this.owner }, { title: 'Edit list' })
+        const result = await Dialog.open('list-form', { list: this.state.list, owner: this.owner }, { title: t('todo.list.edit') })
         if (result?.deleted) this.globalState.list_ref = null
         else if (result) this.state.list = result.saved
         if (result) Fez.publish('lists:changed')
@@ -84,14 +84,14 @@
       await act(async () => {
         this.state.list = await api('list/share', { ref: this.state.list.ref, email })
         this.state.emailInput.value = ''
-        Toast.show('Shared')
+        Toast.show(t('todo.list.shared'))
       })
     }
 
     async checkAll() {
       await act(async () => {
         const changed = await api('list/check_all', { ref: this.state.list.ref })
-        Toast.show(changed.length === 1 ? 'Checked 1 todo' : 'Checked ' + changed.length + ' todos')
+        Toast.show(t('todo.list.checked', { count: changed.length }))
         await this.load()
       })
     }
@@ -99,7 +99,7 @@
     async clearDone() {
       await act(async () => {
         const { deleted } = await api('list/clear_done', { ref: this.state.list.ref })
-        Toast.show(deleted === 1 ? 'Deleted 1 todo' : 'Deleted ' + deleted + ' todos')
+        Toast.show(t('todo.list.deleted', { count: deleted }))
         await this.load()
       })
     }
@@ -107,12 +107,13 @@
     async copyLink() {
       await act(async () => {
         await navigator.clipboard.writeText(location.origin + '/l/' + this.state.list.ref)
-        Toast.show('Link copied')
+        Toast.show(t('todo.list.link_copied'))
       })
     }
 
     dueText(todo) {
-      return 'due ' + fromUnix(todo.due_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+      const date = fromUnix(todo.due_at).toLocaleDateString(document.documentElement.lang, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+      return t('todo.list.due', { date })
     }
 
     overdue(todo) {
@@ -120,14 +121,13 @@
     }
 
     get left() {
-      const n = this.state.todos.filter((t) => !t.done).length
-      return n === 1 ? '1 item left' : n + ' items left'
+      return t('todo.list.left', { count: this.state.todos.filter((todo) => !todo.done).length })
     }
 
     get people() {
       const list = this.state.list
       const names = [list.owner, ...list.members].filter(Boolean).map((u) => u.name || u.email)
-      return names.length > 1 ? 'Shared by ' + names.join(', ') : 'Only you'
+      return names.length > 1 ? t('todo.list.shared_by', { names: names.join(', ') }) : t('todo.list.only_you')
     }
 
     get owner() {
@@ -261,27 +261,27 @@
 
 <section class="panel">
   {#if !state.list}
-    <div class="empty">Create a list to get started.</div>
+    <div class="empty">{t('todo.list.empty')}</div>
   {:else}
     <div class="title">
-      <h1><button type="button" title="Edit list" onclick="fez.editList()">{state.list.name}</button></h1>
+      <h1><button type="button" title={t('todo.list.edit')} onclick="fez.editList()">{state.list.name}</button></h1>
       {#if globalState.debug}
-        <button class="dbg" title="Show this list's exports" onclick="Debug.open('list', '{state.list.ref}')">\{ \}</button>
+        <button class="dbg" title={t('todo.list.exports')} onclick="Debug.open('list', '{state.list.ref}')">\{ \}</button>
       {/if}
-      <a class="link" href={'/lists/' + state.list.ref + '/text'} target="_blank">Text</a>
-      <button class="link" title="Copy a link that signs in first" onclick="fez.copyLink()">Copy link</button>
+      <a class="link" href={'/lists/' + state.list.ref + '/text'} target="_blank">{t('todo.list.text')}</a>
+      <button class="link" title={t('todo.list.copy_link_title')} onclick="fez.copyLink()">{t('todo.list.copy_link')}</button>
     </div>
     <div class="members">{people}</div>
     <form class="row">
-      <input type="text" name="title" placeholder="What needs doing?" maxlength="200" required fez:this="titleInput" />
-      <input type="date" name="due" title="Due date (optional)" fez:this="dueInput" />
-      <button class="btn">Add</button>
+      <input type="text" name="title" placeholder={t('todo.list.new_todo')} maxlength="200" required fez:this="titleInput" />
+      <input type="date" name="due" title={t('todo.list.due_optional')} fez:this="dueInput" />
+      <button class="btn">{t('todo.list.add')}</button>
     </form>
     <ul>
       {#each state.todos as todo (todo.ref)}
         <li class:done={todo.done}>
           <input type="checkbox" checked={todo.done} onchange="fez.toggle('{todo.ref}', this.checked)" />
-          <button type="button" class="text" title="Edit" onclick="fez.edit('{todo.ref}')">{todo.title}</button>
+          <button type="button" class="text" title={t('todo.list.edit_todo')} onclick="fez.edit('{todo.ref}')">{todo.title}</button>
           {#if todo.due_at}
             <span class="meta" class:overdue={overdue(todo)}>{dueText(todo)}</span>
           {/if}
@@ -289,21 +289,21 @@
             <span class="meta">{todo.creator.name}</span>
           {/if}
           {#if globalState.debug}
-            <button class="dbg" title="Show this todo's exports" onclick="Debug.open('todo', '{todo.ref}')">\{ \}</button>
+            <button class="dbg" title={t('todo.list.todo_exports')} onclick="Debug.open('todo', '{todo.ref}')">\{ \}</button>
           {/if}
         </li>
       {/each}
     </ul>
     <div class="footer">
       <span class="count">{left}</span>
-      <button class="link" onclick="fez.checkAll()">Check all</button>
-      <button class="link" onclick="fez.clearDone()">Clear done</button>
+      <button class="link" onclick="fez.checkAll()">{t('todo.list.check_all')}</button>
+      <button class="link" onclick="fez.clearDone()">{t('todo.list.clear_done')}</button>
     </div>
     <form class="share">
-      <label>Share with someone who has signed in before</label>
+      <label>{t('todo.list.share_label')}</label>
       <div class="row">
         <input type="email" name="email" placeholder="email@example.com" required fez:this="emailInput" />
-        <button class="btn">Share</button>
+        <button class="btn">{t('todo.list.share')}</button>
       </div>
     </form>
   {/if}

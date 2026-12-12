@@ -1,11 +1,19 @@
 package lux
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dux/lux-go/lux/locale"
 )
+
+// localePath serves a topic's translations to clients: GET /_lux_/locale/<topic>/<lang>.json.
+const localePath = "/_lux_/locale/"
 
 // detectLocale picks the request's locale: a leading /<lang> path segment for an available
 // locale, stripped from the path before routing and remembered in the session; else the
@@ -63,6 +71,61 @@ func (c *Ctx) LocalePath(lang string) string {
 //	{{.T "auth.continue_to" "name" .Var.realm.Name "fallback" "Continue"}}
 func (c *Ctx) T(key string, args ...any) string {
 	return c.App.locales().T(c.Locale(), key, args...)
+}
+
+// serveLocale answers GET /_lux_/locale/<topic>/<lang>.json with the keys of the topic in lang,
+// the default language's filled in (locale.Catalog.Topic), for a client's own t(). lang is the
+// default or an available locale. The answer carries an ETag of its body and Cache-Control:
+// no-cache, so a browser keeps it and gets a 304 until the translations change.
+func (a *App) serveLocale(c *Ctx) error {
+	topic := c.R.PathValue("topic")
+	lang, ok := strings.CutSuffix(c.R.PathValue("file"), ".json")
+	if !ok || lang != a.Config.Locale.Default && !slices.Contains(a.Config.Locale.Available, lang) {
+		return NotFound("no locale at " + c.R.URL.Path)
+	}
+	pack, err := a.localePack(topic, lang)
+	if err != nil {
+		return err
+	}
+	if pack == nil {
+		return NotFound("no translations for " + topic + " in " + lang)
+	}
+	h := c.W.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("ETag", pack.etag)
+	http.ServeContent(c.W, c.R, "", time.Time{}, bytes.NewReader(pack.body))
+	return nil
+}
+
+// localePack is one /_lux_/locale answer.
+type localePack struct {
+	body []byte
+	etag string
+}
+
+// localePack builds the answer for topic in lang, nil when the topic has no keys. Production
+// keeps each one, as its catalog never changes; development builds it per request from the files
+// as they are now.
+func (a *App) localePack(topic, lang string) (*localePack, error) {
+	id := topic + "/" + lang
+	if p, ok := a.localePacks.Load(id); ok {
+		return p.(*localePack), nil
+	}
+	keys := a.locales().Topic(topic, lang)
+	if keys == nil {
+		return nil, nil
+	}
+	body, err := MarshalJSON(keys)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(body)
+	p := &localePack{body: body, etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+	if !a.Config.Dev() {
+		a.localePacks.Store(id, p)
+	}
+	return p, nil
 }
 
 // locales is the translation catalog, built from Config.Locale on first use because tests and

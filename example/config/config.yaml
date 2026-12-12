@@ -2,6 +2,8 @@ default:
   host: http://lvh.me:3000
   secret: dev-secret-change-me-dev-secret-change-me
   static: public
+  locale:
+    available: [en, hr]
   db:
     url: postgres:///lux_go_example?host=/tmp
   cache:

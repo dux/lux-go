@@ -1,0 +1,60 @@
+# the Fez UI (public/fez): todo-app loads it with loadLocale('todo'), templates call t('todo.<key>')
+app:
+  rename: Rename yourself
+  your_name: Your name
+  my_exports: Show your exports
+  debug: Debug
+  debug_title: Show the exports of every object
+  log_out: Log out
+  log_out_all: Log out everywhere
+  log_out_all_title: Ends the session on every device
+  about: About
+  api: API
+sign_in:
+  title: Shared todo lists
+  intro: A small demo app built on lux-go.
+  authcog: Sign in with AuthCog
+  dev: Continue as Dev User
+  dev_note: Dev login works in development from localhost only.
+lists:
+  title: Lists
+  shared: shared
+  more: Load more
+  new: New list
+  add: Add
+list:
+  empty: Create a list to get started.
+  edit: Edit list
+  exports: Show this list's exports
+  text: Text
+  copy_link: Copy link
+  copy_link_title: Copy a link that signs in first
+  link_copied: Link copied
+  shared_by: Shared by %{names}
+  only_you: Only you
+  new_todo: What needs doing?
+  due_optional: Due date (optional)
+  add: Add
+  edit_todo: Edit todo
+  todo_exports: Show this todo's exports
+  due: due %{date}
+  left: "%{count} left"
+  check_all: Check all
+  checked: Checked %{count}
+  clear_done: Clear done
+  deleted: Deleted %{count}
+  share_label: Share with someone who has signed in before
+  share: Share
+  shared: Shared
+todo_form:
+  title: Title
+  due: Due date (empty for none)
+  done: Done
+  delete: Delete
+list_form:
+  name: Name
+  delete: Delete list
+  confirm_delete: Delete the list "%{name}" and all its todos?
+form:
+  cancel: Cancel
+  save: Save

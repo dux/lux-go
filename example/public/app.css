@@ -30,6 +30,7 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .link { background: none; border: 0; padding: 4px 8px; color: var(--muted); border-radius: 6px; font-size: 14px; }
 .link:hover { color: var(--fg); background: var(--hover); text-decoration: none; }
 .link.danger:hover { color: var(--danger); }
+.link.lang { text-transform: uppercase; }
 .dbg { padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--warn); font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .dbg:hover { background: var(--hover); }
 

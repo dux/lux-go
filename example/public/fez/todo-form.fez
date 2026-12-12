@@ -90,20 +90,20 @@
 
 <form>
   <label>
-    Title
+    {t('todo.todo_form.title')}
     <input type="text" name="title" value={props.todo.title} maxlength="200" required fez:this="titleInput" />
   </label>
   <label>
-    Due date (empty for none)
+    {t('todo.todo_form.due')}
     <input type="date" name="due" value={due} />
   </label>
   <label class="check">
     <input type="checkbox" name="done" checked={props.todo.done} />
-    Done
+    {t('todo.todo_form.done')}
   </label>
   <div class="actions">
-    <button type="button" class="link danger delete" onclick="fez.remove()">Delete</button>
-    <button type="button" class="btn secondary" onclick="Dialog.close()">Cancel</button>
-    <button class="btn">Save</button>
+    <button type="button" class="link danger delete" onclick="fez.remove()">{t('todo.todo_form.delete')}</button>
+    <button type="button" class="btn secondary" onclick="Dialog.close()">{t('todo.form.cancel')}</button>
+    <button class="btn">{t('todo.form.save')}</button>
   </div>
 </form>

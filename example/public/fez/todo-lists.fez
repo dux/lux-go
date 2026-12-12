@@ -101,24 +101,24 @@
 </style>
 
 <aside class="panel">
-  <h2>Lists</h2>
+  <h2>{t('todo.lists.title')}</h2>
   <ul>
     {#each state.lists as list (list.ref)}
       <li>
         <button class="item" class:active={list.ref === globalState.list_ref} onclick="fez.open('{list.ref}')">
           <span>{list.name}</span>
           {#if shared(list)}
-            <span class="shared">shared</span>
+            <span class="shared">{t('todo.lists.shared')}</span>
           {/if}
         </button>
       </li>
     {/each}
   </ul>
   {#if state.next}
-    <button class="link more" onclick="fez.load(true)">Load more</button>
+    <button class="link more" onclick="fez.load(true)">{t('todo.lists.more')}</button>
   {/if}
   <form class="row">
-    <input type="text" name="name" placeholder="New list" maxlength="80" required fez:this="nameInput" />
-    <button class="btn">Add</button>
+    <input type="text" name="name" placeholder={t('todo.lists.new')} maxlength="80" required fez:this="nameInput" />
+    <button class="btn">{t('todo.lists.add')}</button>
   </form>
 </aside>
