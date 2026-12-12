@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"html/template"
 	"net/http"
 	"slices"
 	"strings"
@@ -73,14 +75,30 @@ func (c *Ctx) T(key string, args ...any) string {
 	return c.App.locales().T(c.Locale(), key, args...)
 }
 
+// TRaw is T as HTML, for the rare translation that carries markup: the translation (and the
+// fallback) is trusted as written, the other args are escaped.
+//
+//	{{.TRaw "about.view" "view" .Var.path}}
+func (c *Ctx) TRaw(key string, args ...any) template.HTML {
+	escaped := make([]any, len(args))
+	copy(escaped, args)
+	for i := 1; i < len(escaped); i += 2 {
+		if escaped[i-1] != "fallback" {
+			escaped[i] = template.HTMLEscapeString(fmt.Sprint(escaped[i]))
+		}
+	}
+	return template.HTML(c.T(key, escaped...))
+}
+
 // serveLocale answers GET /_lux_/locale/<topic>/<lang>.json with the keys of the topic in lang,
-// the default language's filled in (locale.Catalog.Topic), for a client's own t(). lang is the
-// default or an available locale. The answer carries an ETag of its body and Cache-Control:
-// no-cache, so a browser keeps it and gets a 304 until the translations change.
+// the default language's filled in (locale.Catalog.Topic), for a client's own t(). The topic is
+// one of locale.client, lang the default or an available locale. The answer carries an ETag of
+// its body and Cache-Control: no-cache, so a browser keeps it and gets a 304 until the
+// translations change.
 func (a *App) serveLocale(c *Ctx) error {
 	topic := c.R.PathValue("topic")
 	lang, ok := strings.CutSuffix(c.R.PathValue("file"), ".json")
-	if !ok || lang != a.Config.Locale.Default && !slices.Contains(a.Config.Locale.Available, lang) {
+	if !ok || !slices.Contains(a.Config.Locale.Client, topic) || lang != a.Config.Locale.Default && !slices.Contains(a.Config.Locale.Available, lang) {
 		return NotFound("no locale at " + c.R.URL.Path)
 	}
 	pack, err := a.localePack(topic, lang)

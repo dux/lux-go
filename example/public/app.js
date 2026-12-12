@@ -1,8 +1,7 @@
 // Helpers shared by the fez components in /fez.
 
-// csrfToken goes with every API call: server pages carry it in <meta name="csrf-token">, the
-// static index.html gets it from app/info (todo-app sets it).
-window.csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || ''
+// csrfToken goes with every API call and the logout form; the layouts carry it in <meta name="csrf-token">.
+window.csrfToken = document.querySelector('meta[name="csrf-token"]').content
 
 // api calls POST /api/<name>; it resolves with data or rejects with the error object
 // ({code, message, fields}).
@@ -31,33 +30,47 @@ window.act = async (fn) => {
   }
 }
 
-// Translations in the page language, <html lang> (the layout writes it, todo-app sets it from
-// app/info). loadLocale(...topics) fetches each topic once from GET /_lux_/locale/<topic>/<lang>.json,
-// which has the default language's keys filled in; t('topic.key', { name }) then reads it without
-// waiting, fills %{name} and shows a missing key as [topic.key], as the server's c.T does.
-const locales = {} // "<topic>/<lang>" -> keys
-const loadingLocales = {} // "<topic>/<lang>" -> its fetch
-const localeId = (topic) => topic + '/' + document.documentElement.lang
+// Translations in the page language, <html lang>. t('topic.key', { name }) fills %{name} as the
+// server's c.T does and shows a key the topic lacks as [topic.key]. A topic is fetched on first
+// use from GET /_lux_/locale/<topic>/<lang>.json (a layout that knows it needs one preloads it):
+// until it arrives t() is '', then every Fez component re-renders. t.raw() is t() for {@html}:
+// the translation's markup stays, the args are escaped. await loadLocale(...topics) is for code
+// that needs the text outside a render.
+{
+  const locales = {} // "<topic>/<lang>" -> keys; {} once its fetch failed
+  const loading = {} // "<topic>/<lang>" -> its fetch
+  const localeId = (topic) => topic + '/' + document.documentElement.lang
 
-window.loadLocale = (...topics) => Promise.all(topics.map((topic) => {
-  const id = localeId(topic)
-  return loadingLocales[id] ||= fetch('/_lux_/locale/' + id + '.json')
-    .then(async (res) => {
+  const load = (id) => loading[id] ||= fetch('/_lux_/locale/' + id + '.json')
+    .then((res) => {
       if (!res.ok) throw new Error('translations ' + id + ': HTTP ' + res.status)
-      locales[id] = await res.json()
+      return res.json()
     })
-    .catch((err) => {
-      delete loadingLocales[id]
-      throw err
+    .then((keys) => { locales[id] = keys }, (err) => {
+      locales[id] = {}
+      console.error(err)
     })
-}))
+    .then(() => document.querySelectorAll('.fez').forEach((node) => node.fez?.refresh()))
 
-window.t = (key, args) => {
-  const dot = key.indexOf('.')
-  const keys = dot > 0 && locales[localeId(key.slice(0, dot))]
-  const sub = key.slice(dot + 1)
-  if (!keys || !Object.hasOwn(keys, sub)) return '[' + key + ']'
-  return keys[sub].replace(/%\{(\w+)\}/g, (text, name) => (args && Object.hasOwn(args, name) ? String(args[name]) : text))
+  const translate = (key, args, fill) => {
+    const dot = key.indexOf('.')
+    if (dot < 1) return '[' + key + ']'
+    const id = localeId(key.slice(0, dot))
+    const keys = locales[id]
+    if (!keys) {
+      load(id)
+      return ''
+    }
+    const sub = key.slice(dot + 1)
+    if (!Object.hasOwn(keys, sub)) return '[' + key + ']'
+    return keys[sub].replace(/%\{([^}]+)\}/g, (text, name) => (args && Object.hasOwn(args, name) ? fill(args[name]) : text))
+  }
+
+  const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (ch) => '&#' + ch.charCodeAt(0) + ';')
+
+  window.loadLocale = (...topics) => Promise.all(topics.map((topic) => load(localeId(topic))))
+  window.t = (key, args) => translate(key, args, String)
+  window.t.raw = (key, args) => translate(key, args, escapeHTML)
 }
 
 // exports send times as Unix seconds; API params take RFC 3339 strings

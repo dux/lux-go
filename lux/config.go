@@ -57,6 +57,7 @@ type Config struct {
 		Default   string   `yaml:"default"`
 		Available []string `yaml:"available"` // URL prefixes /<lang>; empty = no detection
 		Dir       string   `yaml:"dir"`       // <dir>/<topic>/<lang>.txt or .yaml
+		Client    []string `yaml:"client"`    // topics served at /_lux_/locale; empty = none
 	} `yaml:"locale"`
 	Mail struct {
 		From string `yaml:"from"` // "AuthCog <bot@authcog.com>"

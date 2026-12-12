@@ -2,7 +2,7 @@
 title: About
 sign_in: Sign in
 intro: "%{name} is a small demo of lux-go: shared todo lists with AuthCog sign-in, a JSON API and a Fez UI."
-view: "This page is %{view}: the route calls c.Render and lux wraps it in %{layout}; app.Before and the route fill c.Var, and its text comes from config/locales/about."
+view: "This page is <code>%{view}</code>: the route calls <code>c.Render</code> and lux wraps it in <code>%{layout}</code>; <code>app.Before</code> and the route fill <code>c.Var</code>, and its text comes from <code>config/locales/about</code> through <code>.T</code> (this line through <code>.TRaw</code>, as it carries markup)."
 name: Name
 email: Email
 provider: Signed in with

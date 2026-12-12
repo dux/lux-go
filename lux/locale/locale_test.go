@@ -73,6 +73,8 @@ func TestT(t *testing.T) {
 			{"fallback arg", "hr", "auth.nope", []any{"fallback", "Hey %{name}", "name", "Jo"}, "Hey Jo"},
 			{"fallback unused when found", "en", "auth.title", []any{"fallback", "x"}, "Sign in"},
 			{"unknown var stays", "en", "auth.hello", []any{"who", "x"}, "Hi %{name}"},
+			{"one pass", "en", "auth.hello", []any{"name", "%{who}", "who", "x"}, "Hi %{who}"},
+			{"fallback is not a var", "en", "auth.nope", []any{"fallback", "%{fallback} %{a}", "a", "b"}, "%{fallback} b"},
 		} {
 			if got := cat.T(tc.lang, tc.key, tc.args...); got != tc.want {
 				t.Errorf("reload=%v %s: T(%q, %q, %v) = %q, want %q", reload, tc.name, tc.lang, tc.key, tc.args, got, tc.want)
@@ -93,6 +95,32 @@ func TestT(t *testing.T) {
 				t.Errorf("reload=%v Topic(%q, %q) = %q, want nil", reload, args[0], args[1], got)
 			}
 		}
+	}
+}
+
+// Check lists every topic whose languages do not ship the same keys, and every missing file.
+func TestCheck(t *testing.T) {
+	ok := writeFiles(t, map[string]string{
+		"auth/en.txt":  "title Sign in\nhello Hi\n",
+		"auth/hr.yaml": "hello: Bok\ntitle: Prijava\n",
+	})
+	if err := Check(ok); err != nil {
+		t.Errorf("matching files: %v", err)
+	}
+	bad := writeFiles(t, map[string]string{
+		"auth/en.txt":  "title Sign in\nhello Hi\n",
+		"auth/hr.yaml": "title: Prijava\nextra: x\n",
+		"main/en.txt":  "title Home\n",
+	})
+	want := "auth/en lacks extra\n  auth/hr lacks hello\n  main/hr: no file"
+	if err := Check(bad); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("Check = %v, want it to end with %q", err, want)
+	}
+	if err := Check(writeFiles(t, map[string]string{"main/en.yaml": "a: [\n"})); err == nil || !strings.Contains(err.Error(), "main/en.yaml") {
+		t.Errorf("broken file = %v", err)
+	}
+	if err := Check(filepath.Join(t.TempDir(), "none")); err == nil || !strings.Contains(err.Error(), "no translations") {
+		t.Errorf("missing dir = %v", err)
 	}
 }
 

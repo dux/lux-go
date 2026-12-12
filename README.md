@@ -135,6 +135,7 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 | `locale.default` | `en` (see [Locale](#locale)) |
 | `locale.available` | none: no `/<lang>` detection |
 | `locale.dir` | `config/locales`: `<topic>/<lang>.txt` or `.yaml` |
+| `locale.client` | none: the topics clients may fetch from `/_lux_/locale` (see [Locale](#locale)) |
 | `mail.from` | required with `mail.smtp.host` (see [Mail](#mail)) |
 | `mail.smtp.host` | off: mail goes to `./tmp/mail` |
 | `mail.smtp.port` | `587` |
@@ -829,18 +830,21 @@ Values are the text as written (`1.0` stays `1.0`, `yes` stays `yes`), an empty 
 Quote a value that starts with `%`, `{`, `[`, `*`, `&`, `!`, `@` or a backtick, or contains `: ` or ` #`.
 A list, a merge key (`<<`), a key defined twice (`a: {b: x}` next to `a.b: y`) or a file that does not parse is an error with its file and line, and so is a topic with both `<lang>.txt` and `<lang>.yaml`, or a `.txt` key ending in `:` (the old `key: value` form).
 
-`c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in the `auth` file of the request's locale, then in the default locale's file (`.txt` and `.yaml` fall back to each other), then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`.
-Templates call `{{.T "auth.title"}}`.
+`c.T("auth.continue_to", "name", realm.Name)` looks up `continue_to` in the `auth` file of the request's locale, then in the default locale's file (`.txt` and `.yaml` fall back to each other), then takes a `"fallback", "text"` pair, else returns `[auth.continue_to]`; the other pairs fill `%{name}`, in one pass, so a value that itself holds `%{...}` stays as it is.
+Templates call `{{.T "auth.title"}}`, which the template escapes like any text.
+`{{.TRaw "auth.terms" "name" .Var.name}}` is the rare translation that carries markup: the translation (and the fallback) is trusted as written, the other pairs are escaped; keep markup out of translations otherwise.
 Development re-reads a file when it changes and logs a broken one, whose keys then show the `[key]` marker; production reads them all once, with the views, and a broken file stops `Run`.
 
 Code without an `App` (a CLI, another Go app) uses the package directly: `locale.New(dir, "en", reload)` is the catalog, `cat.T("hr", "auth.title", args...)` the same lookup, `cat.Load()` reads and checks every file once (without reload, `T` calls it first).
 `cat.Keys("auth", "hr")` is the sorted keys of `auth/hr` alone, without the default language's, for a test that every language ships the same keys.
 `cat.Topic("auth", "hr")` is every key `T` finds in `auth` for `hr`: the default language's keys overlaid by `hr`'s own.
 Topic and language names are plain: a name with a dot or a slash has no keys.
+`locale.Check(dir)` reads every file and lists each one that does not parse, each topic without a file for a language other topics have, and the keys one language of a topic lacks while another has them; an app runs it in its tests as `luxtest.CheckLocales(t, "../../config/locales")`, the path relative to the test's package (see [Testing an app](#testing-an-app)).
 
-Clients translate from the same files: `GET /_lux_/locale/<topic>/<lang>.json`, registered by lux like `/api/`, answers `cat.Topic(topic, lang)` as one flat JSON object (`{"profile.title": "Profil", "greet": "%{name} is here"}`), for the default locale or an available one (else 404, as is a topic with no keys).
+Clients translate from the same files: `GET /_lux_/locale/<topic>/<lang>.json`, registered by lux like `/api/` when `locale.client` lists topics, answers `cat.Topic(topic, lang)` as one flat JSON object (`{"profile.title": "Profil", "greet": "%{name} is here"}`) for a listed topic in the default locale or an available one; anything else is 404, so a topic the client does not list (admin texts) is never public.
 It carries an `ETag` of its body and `Cache-Control: no-cache`, so a browser keeps it and revalidates with a 304 until the files change; production builds each answer once.
-The client owns its `t()`: the example's `app.js` has `loadLocale(...topics)` and `t('topic.key', {name})` with the server's rules, `%{name}` filled and a missing key shown as `[topic.key]` (see [Example](#example)).
+A layout that knows its page needs a topic starts the fetch with the HTML: `<link rel="preload" as="fetch" crossorigin href="/_lux_/locale/todo/{{.Locale}}.json">`.
+The client owns its `t()`; the example's `app.js` has one with the server's rules (see [Example](#example)).
 
 A leading `/<lang>` path segment for an available locale is stripped before routing (`/hr/profile` runs the `/profile` route) and remembered in the session key `locale`; without it the session's locale applies, else the default.
 `c.Locale()` is the code, `c.LocalePath("hr")` the current path and query under `/hr` for a language switcher.
@@ -986,6 +990,8 @@ An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and bui
 `luxtest.Pool(t, url)` is a pool config for the database at `url`, bound to a fresh schema that is dropped when the test ends, so tests run in parallel on one database.
 Build the app on it with `lux.NewWithPoolConfig(cfg, pool)`, then `app.Migrate(ctx)`, which runs its `OnMigrate` steps too.
 
+`luxtest.CheckLocales(t, dir)` fails the test unless every translation file in `dir` parses and every language of a topic ships the same keys ([`locale.Check`](#locale)); it needs no database.
+
 `luxtest.NewBrowser(t, srv)` is an HTTP client with a cookie jar on an `httptest.Server` serving `app.Handler()`.
 It reaches that server whatever host a URL names (`http://auth.lvh.me:3000/x`), so host routing and cookie domains work as in a browser, and it does not follow redirects.
 `Get(url)`, `Post(url, form)` (adds the `_csrf` field), `API(host, name, body)` (JSON, adds `X-CSRF-Token`) and `Do(req)` answer a `Response{Status, Body, Header, Location}`; `Header` is sent with every request.
@@ -1029,16 +1035,17 @@ In development the app migrates and seeds on start (`OnServe`): the dev user wit
 Open http://lvh.me:3000 and sign in with AuthCog (`auth.authcog.com` accepts `lvh.me` with no setup), or use "Continue as Dev User".
 In development the header has a Debug toggle: every user, list and todo then gets a `{ }` button that shows its short and full export and the cache stats.
 
-The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `public/index.html` loads `public/app.css` (theme), `public/app.js` (API, translation and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `todo-form`, `list-form`, `app-dialog`, `debug-drawer`, `app-toast`).
-`index.html` and the server pages' layout (`views/layouts/main.html`) both wrap their content in `<div id="main" class="pjax">` and load the same `app.css`, Fez and `app.js`, so links between them swap that container through `Fez.pjax` instead of reloading.
-A swap keeps the first page's `<head>`, which is why the heads must match; links that leave the app (`/api`, AuthCog sign-in, dev login) carry `class="direct"` to load normally.
-The layout has the CSRF meta tag, but the static `index.html` cannot, so `app.js` sends the meta tag's token and `todo-app` replaces it with the one `app/info` returns; `app/info` is exempt from the check (it changes nothing, and other sites cannot read its answer).
+The UI is [Fez](https://github.com/dux/fez) components loaded from GitHub Pages (`https://dux.github.io/fez/dist/fez.min.js`), no build step: `/` renders `views/app/index.html` (`<todo-app>`) in `views/layouts/app.html`, whose head (`views/shared/head.html`, shared with `views/layouts/main.html`) loads `public/app.css` (theme), `public/app.js` (API, translation and time helpers) and `public/fez/*.fez` (`todo-app`, `todo-lists`, `todo-list`, `todo-form`, `list-form`, `app-dialog`, `debug-drawer`, `app-toast`).
+Both layouts wrap their content in `<div id="main" class="pjax">` under the same head, so links between `/` and `/about` swap that container through `Fez.pjax` instead of reloading.
+A swap keeps the first page's `<head>`, which is why the heads must match; links that leave the app (`/api`, AuthCog sign-in, dev login, the language switch) carry `class="direct"` to load normally.
+The head carries the CSRF token in a meta tag; `app.js` sends it with every API call and the logout form.
 `app-dialog` is a generic modal: `await Dialog.open(name, props, { title })` mounts any component inside it, which ends it with `Dialog.close(value)` or `Dialog.fail(error)`; Escape and the backdrop resolve `null`.
 Clicking a todo opens `todo-form` in it (title, due date, done, delete); clicking the list name opens `list-form` (rename, and delete for the owner).
 Exports send times as Unix seconds; the UI converts them with `fromUnix` and sends `updated_at` back as RFC 3339, which the generated `update` compares to the second.
-The app speaks English and Croatian (`locale.available: [en, hr]`; `/hr/` switches and the session remembers it), from `config/locales/todo` (the Fez UI) and `config/locales/about` (the layout and `/about`).
-Server pages call `{{.T "about.title"}}` and write `<html lang="{{.Locale}}">`; the static `index.html` cannot, so `todo-app` sets `<html lang>` from `app/info`'s `locale` and awaits `loadLocale('todo')` before its first render.
-Components then call `t('todo.list.left', { count })` straight in templates and methods, without waiting.
+The app speaks English and Croatian (`locale.available: [en, hr]`; `/hr/` switches and the session remembers it), from `config/locales/todo` (the Fez UI, the one `locale.client` topic) and `config/locales/about` (the layout and `/about`, server only); `app/code/locale_test.go` checks both with `luxtest.CheckLocales`.
+Both layouts write `<html lang="{{.Locale}}">`; server pages call `{{.T "about.title"}}` (and `.TRaw` once, for a line with `<code>`), and `app.html` preloads `/_lux_/locale/todo/<lang>.json`.
+Components call `t('todo.list.left', { count })` straight in templates and methods: the first call of a topic fetches it (from the preload) and renders `''` until it arrives, then `app.js` re-renders every Fez component; a key the topic lacks shows as `[todo.list.left]`.
+`t.raw()` is the same for `{@html}`, with the args escaped, and `await loadLocale('todo')` is for code that needs a text outside a render.
 Check the components with `fez compile 'example/public/fez/*.fez'`.
 
 Where each feature is used:
@@ -1053,7 +1060,7 @@ Where each feature is used:
 | `Only`, `Scope` | `user` keeps show/update; `list/list` from `List.Scope` |
 | AuthCog, `UseUsers`, `CurrentUser` | `signIn` creates or refreshes the user; `app/info`, `/l/{ref}` |
 | `LogoutAll`, `Logout` | "Log out everywhere"; `POST /logout` |
-| `Session`, `CSRF`, `CSRFExempt` | the layout's `csrf-token` meta tag, `app/info` (exempt) hands out the token, `api()` sends `X-CSRF-Token`, the logout form a `_csrf` field |
+| `Session`, `CSRF` | the head's `csrf-token` meta tag, `api()` sends `X-CSRF-Token`, the logout form a `_csrf` field |
 | `Tx` | `list/clear_done`, `list/delete`, the seed |
 | Bulk Bun update, `Invalidate`, `ShortList` | `list/check_all` (`NewUpdate` ... `Returning("ref")`) |
 | `Short`, `Full`, `Load` | list owner and members, todo creator (`people`), `debug/export` |
@@ -1061,13 +1068,13 @@ Where each feature is used:
 | Conflicts | the UI sends `updated_at` on every toggle, todo edit and rename |
 | Nullable update | `todo-form` sends `due_at: null` to remove a due date |
 | Routes, `Param`, `Text`, `JSON`, `Redirect` | `/l/{ref}`, `/lists/{ref}/text`, `/debug/cache`, `/logout` |
-| `c.Var`, `app.Before`, `c.Render` | `/about` (`views/main/about.haml` in `views/layouts/main.html`), `app/info` reads `app_name` |
+| `c.Var`, `app.Before`, `c.Render`, `partial` | `/` (`views/app/index.html` in `views/layouts/app.html`), `/about` (`views/main/about.haml` in `views/layouts/main.html`), both heads from `views/shared/head.html`; `app/info` reads `app_name` |
 | `AsSystem`, `AsUser`, `NewCtx` | `seed` |
 | `Main`, `OnSeed`, `OnServe` | `main` and `boot`; `seed` is the `seed` command and runs on every start in development |
 | `Job`, `Cron`, `App.Now`, `Logf`, bulk Bun delete | `app/code/jobs.go`: `purge_done` (daily at 04:00 UTC, deletes old done todos and `Invalidate`s their lists) and `list_summary` (on demand, takes a `list_ref`) |
 | `admin_emails`, job viewer | the `development` section of `config/config.yaml`; open `/lux/jobs?uref=dev@example.com` |
-| Locale, `c.T`, `/_lux_/locale` | `config/locales/{todo,about}`; `/about` and the layout (`.T`, `.Locale`, `.LocalePath`), `app/info` (`locale`, `locales`), `t()` and `loadLocale` in `public/app.js`, every Fez component but `debug-drawer` |
-| Static files, docs | `public/` (Fez UI); `/api` (off in production) |
+| Locale, `c.T`, `TRaw`, `/_lux_/locale`, `CheckLocales` | `config/locales/{todo,about}`, `locale.client: [todo]`; `/about` and the layouts (`.T`, `.TRaw`, `.Locale`, `.LocalePath`, the preload), `app/info` (`locales`), `t()` in `public/app.js`, every Fez component but `debug-drawer`, `app/code/locale_test.go` |
+| Static files, docs | `public/` (`app.css`, `app.js`, the Fez components); `/api` (off in production) |
 
 ## Development
 

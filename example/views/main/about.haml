@@ -1,6 +1,6 @@
 %h1= .Var.title
 %p= .T "about.intro" "name" .Var.app_name
-%p= .T "about.view" "view" "views/main/about.haml" "layout" "views/layouts/main.html"
+%p= .TRaw "about.view" "view" "views/main/about.haml" "layout" "views/layouts/main.html"
 - with .Var.current_user
   %dl
     %dt= $.T "about.name"

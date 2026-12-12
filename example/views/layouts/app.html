@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="{{.Locale}}">
+<head>
+{{partial "shared/head" .}}
+<link rel="preload" as="fetch" crossorigin href="/_lux_/locale/todo/{{.Locale}}.json">
+</head>
+<body>
+<div id="main" class="pjax">
+{{.Content}}
+</div>
+</body>
+</html>

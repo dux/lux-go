@@ -1,8 +1,8 @@
 <info>
   <ul>
     <li>App shell: header, the AuthCog sign-in card for guests, the lists layout for users</li>
-    <li>Loads <code>app/info</code> (public, CSRF-exempt: it hands out the CSRF token for <code>api()</code> and the logout form) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
-    <li>Sets <code>&lt;html lang&gt;</code> to the request's locale from <code>app/info</code> and loads the <code>todo</code> translations before the first render; the header links to the other locales (<code>/hr/</code> switches and is remembered in the session)</li>
+    <li>Loads <code>app/info</code> (public) and <code>auth/me</code> into <code>globalState.info</code> / <code>globalState.me</code></li>
+    <li>The header links to the other locales of <code>app/info</code>: <code>/hr/</code> switches and is remembered in the session</li>
     <li>Debug toggle (development only) flips <code>globalState.debug</code>, remembered in localStorage</li>
   </ul>
 </info>
@@ -20,10 +20,6 @@
     async load() {
       await act(async () => {
         const info = await api('app/info')
-        window.csrfToken = info.csrf
-        document.documentElement.lang = info.locale
-        await loadLocale('todo')
-        document.title = info.name + ' - lux-go example'
         this.globalState.info = info
         this.globalState.debug = info.dev && Fez.localStorage.get('debug', false)
         // the full export: renaming needs its updated_at
@@ -57,8 +53,7 @@
     }
 
     get otherLocales() {
-      const info = this.globalState.info
-      return info.locales.filter((lang) => lang !== info.locale)
+      return this.globalState.info.locales.filter((lang) => lang !== document.documentElement.lang)
     }
 
     // the current page under /<lang>, without the prefix it may have been opened with (/hr/)
@@ -178,7 +173,6 @@
   }
 </style>
 
-{#if state.ready}
 <header>
   <span class="brand">{globalState.info ? globalState.info.name : 'Todos'}</span>
   {#if globalState.me}
@@ -196,7 +190,7 @@
     {#if globalState.info.dev}
       <button class="link toggle" class:on={globalState.debug} title={t('todo.app.debug_title')} onclick="fez.toggleDebug()">{t('todo.app.debug')}</button>
     {/if}
-    <form method="post" action="/logout"><input type="hidden" name="_csrf" value={globalState.info.csrf} /><button class="link">{t('todo.app.log_out')}</button></form>
+    <form method="post" action="/logout"><input type="hidden" name="_csrf" value={csrfToken} /><button class="link">{t('todo.app.log_out')}</button></form>
     <button class="link danger" title={t('todo.app.log_out_all_title')} onclick="fez.logoutAll()">{t('todo.app.log_out_all')}</button>
   {/if}
   <a class="link" href="/about">{t('todo.app.about')}</a>
@@ -207,7 +201,6 @@
     {/each}
   {/if}
 </header>
-{/if}
 
 {#if !state.ready}
   <div></div>

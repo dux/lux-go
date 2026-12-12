@@ -1,7 +1,7 @@
 title: O aplikaciji
 sign_in: Prijava
 intro: "%{name} je mala demo aplikacija za lux-go: zajednički popisi zadataka s AuthCog prijavom, JSON API-jem i Fez sučeljem."
-view: "Ova stranica je %{view}: ruta poziva c.Render, a lux je omata u %{layout}; app.Before i ruta pune c.Var, a tekst dolazi iz config/locales/about."
+view: "Ova stranica je <code>%{view}</code>: ruta poziva <code>c.Render</code>, a lux je omata u <code>%{layout}</code>; <code>app.Before</code> i ruta pune <code>c.Var</code>, a tekst dolazi iz <code>config/locales/about</code> preko <code>.T</code> (ovaj redak preko <code>.TRaw</code>, jer nosi oznake)."
 name: Ime
 email: E-pošta
 provider: Prijavljen putem

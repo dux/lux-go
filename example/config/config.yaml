@@ -4,6 +4,7 @@ default:
   static: public
   locale:
     available: [en, hr]
+    client: [todo] # the topics app.js may fetch from /_lux_/locale
   db:
     url: postgres:///lux_go_example?host=/tmp
   cache:

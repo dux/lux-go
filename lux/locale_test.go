@@ -2,6 +2,7 @@ package lux
 
 import (
 	"context"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,8 +14,9 @@ import (
 func localeApp(t *testing.T) *App {
 	t.Helper()
 	dir := writeViews(t, map[string]string{
-		"auth/en.txt":  "title Sign in\nhello Hi %{name}\nonly_en English\n",
+		"auth/en.txt":  "title Sign in\nhello Hi %{name}\nonly_en English\nraw <b>%{name}</b>\n",
 		"auth/hr.yaml": "title: Prijava\nhello: Bok %{name}\n",
+		"admin/en.txt": "title Admin\n",
 	})
 	views := writeViews(t, map[string]string{
 		"main/t.html": `{{.Locale}}|{{.Var.path}}|{{.T "auth.title"}}|{{.T "auth.hello" "name" "<Ana>"}}|{{.LocalePath "en"}}`,
@@ -23,6 +25,7 @@ func localeApp(t *testing.T) *App {
 		a.Config.Views = views
 		a.Config.Locale.Available = []string{"en", "hr"}
 		a.Config.Locale.Dir = dir
+		a.Config.Locale.Client = []string{"auth"}
 		a.Get("/t", func(c *Ctx) error {
 			c.Var["path"] = c.R.URL.Path
 			return c.RenderIn("", "main/t")
@@ -51,6 +54,13 @@ func TestT(t *testing.T) {
 		if got := tc.c.T(tc.key, tc.args...); got != tc.want {
 			t.Errorf("%s: T(%q, %v) = %q, want %q", tc.c.Locale(), tc.key, tc.args, got, tc.want)
 		}
+	}
+	// TRaw keeps the translation's markup and escapes the args, not the fallback
+	if got, want := c.TRaw("auth.raw", "name", "<Ana>"), template.HTML("<b>&lt;Ana&gt;</b>"); got != want {
+		t.Errorf("TRaw = %q, want %q", got, want)
+	}
+	if got, want := c.TRaw("auth.nope", "fallback", "<i>%{name}</i>", "name", "&"), template.HTML("<i>&amp;</i>"); got != want {
+		t.Errorf("TRaw with fallback = %q, want %q", got, want)
 	}
 }
 
@@ -132,7 +142,7 @@ func TestServeLocale(t *testing.T) {
 		return rec
 	}
 	rec := get("/_lux_/locale/auth/hr.json", "")
-	if want := `{"hello":"Bok %{name}","only_en":"English","title":"Prijava"}`; rec.Code != 200 || rec.Body.String() != want {
+	if want := `{"hello":"Bok %{name}","only_en":"English","raw":"<b>%{name}</b>","title":"Prijava"}`; rec.Code != 200 || rec.Body.String() != want {
 		t.Fatalf("hr = %d %q, want %q", rec.Code, rec.Body.String(), want)
 	}
 	etag := rec.Header().Get("ETag")
@@ -145,10 +155,19 @@ func TestServeLocale(t *testing.T) {
 	if rec := get("/_lux_/locale/auth/en.json", etag); rec.Code != 200 || rec.Header().Get("ETag") == etag {
 		t.Errorf("en with hr's ETag = %d, ETag %q", rec.Code, rec.Header().Get("ETag"))
 	}
-	for _, path := range []string{"/_lux_/locale/auth/de.json", "/_lux_/locale/auth/hr", "/_lux_/locale/nope/en.json", "/_lux_/locale/auth/..%2Fauth%2Fen.json"} {
+	// admin has files but is not in locale.client
+	for _, path := range []string{"/_lux_/locale/auth/de.json", "/_lux_/locale/auth/hr", "/_lux_/locale/admin/en.json", "/_lux_/locale/nope/en.json", "/_lux_/locale/auth/..%2Fauth%2Fen.json"} {
 		if rec := get(path, ""); rec.Code != 404 {
 			t.Errorf("%s = %d, want 404", path, rec.Code)
 		}
+	}
+	off := localeApp(t)
+	off.Config.Locale.Client = nil
+	req := httptest.NewRequest(http.MethodGet, "/_lux_/locale/auth/en.json", nil)
+	rec = httptest.NewRecorder()
+	off.Handler().ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Errorf("without locale.client = %d, want 404", rec.Code)
 	}
 }
 

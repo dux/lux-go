@@ -1,10 +1,8 @@
-<!doctype html>
-<html lang="en">
-<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Todos - lux-go example</title>
+<meta name="csrf-token" content="{{.CSRF}}">
+<title>{{with .Var.title}}{{.}} - {{end}}{{.Var.app_name}}</title>
 <link rel="stylesheet" href="/app.css">
 <script src="https://dux.github.io/fez/dist/fez.min.js"></script>
 <script src="/app.js"></script>
@@ -16,10 +14,3 @@
 <script fez="/fez/todo-lists.fez"></script>
 <script fez="/fez/todo-list.fez"></script>
 <script fez="/fez/todo-app.fez"></script>
-</head>
-<body>
-<div id="main" class="pjax">
-<todo-app></todo-app>
-</div>
-</body>
-</html>

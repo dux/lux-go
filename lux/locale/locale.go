@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -160,7 +161,7 @@ func (l *Catalog) keys(topic, lang string) map[string]string {
 
 // T translates "<topic>.<key>" from <topic>/<lang>, then from the default language's file, then
 // the "fallback" arg, else returns "[key]". args are name, value pairs: each %{name} is replaced
-// by the value, the fallback included.
+// by the value, the fallback included, in one pass, so a value is never filled in again.
 func (l *Catalog) T(lang, key string, args ...any) string {
 	val, found := "", false
 	if topic, sub, ok := strings.Cut(key, "."); ok && topic != "" && sub != "" {
@@ -177,12 +178,68 @@ func (l *Catalog) T(lang, key string, args ...any) string {
 	if !found {
 		return "[" + key + "]"
 	}
-	for i := 0; i+1 < len(args); i += 2 {
-		if name := fmt.Sprint(args[i]); name != "fallback" {
-			val = strings.ReplaceAll(val, "%{"+name+"}", fmt.Sprint(args[i+1]))
+	if len(args) < 2 || !strings.Contains(val, "%{") {
+		return val
+	}
+	return placeholder.ReplaceAllStringFunc(val, func(m string) string {
+		name := m[2 : len(m)-1]
+		for i := 0; i+1 < len(args); i += 2 {
+			if name != "fallback" && fmt.Sprint(args[i]) == name {
+				return fmt.Sprint(args[i+1])
+			}
+		}
+		return m
+	})
+}
+
+// placeholder is a %{name} in a value.
+var placeholder = regexp.MustCompile(`%\{[^}]+\}`)
+
+// Check reads every file of dir once and returns one error listing each problem: a file that does
+// not parse, a topic without a file for a language other topics have, and the keys one language
+// of a topic lacks while another has them. A dir with no translations is an error too.
+func Check(dir string) error {
+	l := New(dir, "", false)
+	if err := l.Load(); err != nil {
+		return err
+	}
+	if len(l.boot) == 0 {
+		return fmt.Errorf("locale: %s has no translations", dir)
+	}
+	topics, langs := map[string]bool{}, map[string]bool{}
+	for id := range l.boot {
+		topic, lang, _ := strings.Cut(id, "/")
+		topics[topic], langs[lang] = true, true
+	}
+	var problems []string
+	for _, topic := range slices.Sorted(maps.Keys(topics)) {
+		all := map[string]bool{}
+		for lang := range langs {
+			for key := range l.boot[topic+"/"+lang] {
+				all[key] = true
+			}
+		}
+		for _, lang := range slices.Sorted(maps.Keys(langs)) {
+			keys, ok := l.boot[topic+"/"+lang]
+			if !ok {
+				problems = append(problems, topic+"/"+lang+": no file")
+				continue
+			}
+			var missing []string
+			for _, key := range slices.Sorted(maps.Keys(all)) {
+				if _, has := keys[key]; !has {
+					missing = append(missing, key)
+				}
+			}
+			if len(missing) > 0 {
+				problems = append(problems, topic+"/"+lang+" lacks "+strings.Join(missing, ", "))
+			}
 		}
 	}
-	return val
+	if len(problems) > 0 {
+		return fmt.Errorf("locale: %s:\n  %s", dir, strings.Join(problems, "\n  "))
+	}
+	return nil
 }
 
 // Topic is every key T finds in topic for lang: the default language's keys overlaid by lang's

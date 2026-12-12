@@ -227,7 +227,9 @@ func (a *App) Handler() http.Handler {
 	a.mux.Handle("POST /api/{model}/{action}", a.wrap(a.serveAction))
 	a.mux.Handle("/api/", a.wrap(a.serveAPINotFound))
 	a.mux.Handle("GET "+streamPath, a.wrap(a.serveStream))
-	a.mux.Handle("GET "+localePath+"{topic}/{file}", a.wrap(a.serveLocale))
+	if len(a.Config.Locale.Client) > 0 {
+		a.mux.Handle("GET "+localePath+"{topic}/{file}", a.wrap(a.serveLocale))
+	}
 	if a.Config.Auth.Path != "" {
 		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}
