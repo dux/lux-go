@@ -116,6 +116,10 @@ func TestCheck(t *testing.T) {
 	if err := Check(bad); err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("Check = %v, want it to end with %q", err, want)
 	}
+	// a required language with no file in any topic
+	if err := Check(ok, "en", "hr", "de"); err == nil || !strings.HasSuffix(err.Error(), "auth/de: no file") {
+		t.Errorf("Check with de required = %v", err)
+	}
 	if err := Check(writeFiles(t, map[string]string{"main/en.yaml": "a: [\n"})); err == nil || !strings.Contains(err.Error(), "main/en.yaml") {
 		t.Errorf("broken file = %v", err)
 	}

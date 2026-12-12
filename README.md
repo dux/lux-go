@@ -839,7 +839,7 @@ Code without an `App` (a CLI, another Go app) uses the package directly: `locale
 `cat.Keys("auth", "hr")` is the sorted keys of `auth/hr` alone, without the default language's, for a test that every language ships the same keys.
 `cat.Topic("auth", "hr")` is every key `T` finds in `auth` for `hr`: the default language's keys overlaid by `hr`'s own.
 Topic and language names are plain: a name with a dot or a slash has no keys.
-`locale.Check(dir)` reads every file and lists each one that does not parse, each topic without a file for a language other topics have, and the keys one language of a topic lacks while another has them; an app runs it in its tests as `luxtest.CheckLocales(t, "../../config/locales")`, the path relative to the test's package (see [Testing an app](#testing-an-app)).
+`locale.Check(dir, langs...)` reads every file and lists each one that does not parse, each topic without a file for one of `langs` or for a language other topics have, and the keys one language of a topic lacks while another has them; an app runs it in its tests as `luxtest.CheckLocales(t, "../../config/locales", "en", "hr")`, the path relative to the test's package and the languages its `locale.available` (see [Testing an app](#testing-an-app)).
 
 Clients translate from the same files: `GET /_lux_/locale/<topic>/<lang>.json`, registered by lux like `/api/` when `locale.client` lists topics, answers `cat.Topic(topic, lang)` as one flat JSON object (`{"profile.title": "Profil", "greet": "%{name} is here"}`) for a listed topic in the default locale or an available one; anything else is 404, so a topic the client does not list (admin texts) is never public.
 It carries an `ETag` of its body and `Cache-Control: no-cache`, so a browser keeps it and revalidates with a 304 until the files change; production builds each answer once.
@@ -990,7 +990,7 @@ An app keeps its R2 keys in its own config as ``R2 cdn.R2 `yaml:"r2"` `` and bui
 `luxtest.Pool(t, url)` is a pool config for the database at `url`, bound to a fresh schema that is dropped when the test ends, so tests run in parallel on one database.
 Build the app on it with `lux.NewWithPoolConfig(cfg, pool)`, then `app.Migrate(ctx)`, which runs its `OnMigrate` steps too.
 
-`luxtest.CheckLocales(t, dir)` fails the test unless every translation file in `dir` parses and every language of a topic ships the same keys ([`locale.Check`](#locale)); it needs no database.
+`luxtest.CheckLocales(t, dir, langs...)` fails the test unless every translation file in `dir` parses, every topic has a file for each of `langs` and every language of a topic ships the same keys ([`locale.Check`](#locale)); it needs no database.
 
 `luxtest.NewBrowser(t, srv)` is an HTTP client with a cookie jar on an `httptest.Server` serving `app.Handler()`.
 It reaches that server whatever host a URL names (`http://auth.lvh.me:3000/x`), so host routing and cookie domains work as in a browser, and it does not follow redirects.

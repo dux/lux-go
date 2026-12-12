@@ -196,9 +196,10 @@ func (l *Catalog) T(lang, key string, args ...any) string {
 var placeholder = regexp.MustCompile(`%\{[^}]+\}`)
 
 // Check reads every file of dir once and returns one error listing each problem: a file that does
-// not parse, a topic without a file for a language other topics have, and the keys one language
-// of a topic lacks while another has them. A dir with no translations is an error too.
-func Check(dir string) error {
+// not parse, a topic without a file for a language other topics have or for one of langs (an
+// app's locale.available, so a language with no file anywhere is caught too), and the keys one
+// language of a topic lacks while another has them. A dir with no translations is an error too.
+func Check(dir string, langs ...string) error {
 	l := New(dir, "", false)
 	if err := l.Load(); err != nil {
 		return err
@@ -206,20 +207,23 @@ func Check(dir string) error {
 	if len(l.boot) == 0 {
 		return fmt.Errorf("locale: %s has no translations", dir)
 	}
-	topics, langs := map[string]bool{}, map[string]bool{}
+	topics, seen := map[string]bool{}, map[string]bool{}
+	for _, lang := range langs {
+		seen[lang] = true
+	}
 	for id := range l.boot {
 		topic, lang, _ := strings.Cut(id, "/")
-		topics[topic], langs[lang] = true, true
+		topics[topic], seen[lang] = true, true
 	}
 	var problems []string
 	for _, topic := range slices.Sorted(maps.Keys(topics)) {
 		all := map[string]bool{}
-		for lang := range langs {
+		for lang := range seen {
 			for key := range l.boot[topic+"/"+lang] {
 				all[key] = true
 			}
 		}
-		for _, lang := range slices.Sorted(maps.Keys(langs)) {
+		for _, lang := range slices.Sorted(maps.Keys(seen)) {
 			keys, ok := l.boot[topic+"/"+lang]
 			if !ok {
 				problems = append(problems, topic+"/"+lang+": no file")
