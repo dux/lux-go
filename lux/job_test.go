@@ -130,6 +130,48 @@ func TestJobRecurringKeepsOneRow(t *testing.T) {
 	}
 }
 
+// An app ported from lux-fw keeps LuxJob's table and its rows: migrating upgrades it, and the
+// runner then seeds and runs a recurring job on it.
+func TestJobUpgradesLuxFwTable(t *testing.T) {
+	var count atomic.Int32
+	app := newApp(t, nil, func(app *App) {
+		Job(app, "sweep", JobOpts{Every: time.Hour}, func(c *Ctx, _ struct{}) (string, error) {
+			count.Add(1)
+			return "swept", nil
+		})
+	})
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`DROP TABLE lux_jobs`,
+		`CREATE TABLE lux_jobs (ref text PRIMARY KEY, name varchar NOT NULL, opts jsonb NOT NULL DEFAULT '{}',
+			retry_count integer NOT NULL DEFAULT 0, run_at timestamp NOT NULL, status_sid varchar NOT NULL DEFAULT 's',
+			response varchar, created_at timestamp NOT NULL, updated_at timestamp NOT NULL)`,
+		`CREATE INDEX lux_jobs_run_at_index ON lux_jobs (run_at)`,
+		`INSERT INTO lux_jobs (ref, name, run_at, status_sid, created_at, updated_at)
+			VALUES ('old', 'gone', '2030-01-02 10:00', 's', '2030-01-01 10:00', '2030-01-01 10:00')`,
+	} {
+		if _, err := app.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // the upgrade runs once
+		if err := migrateJobs(ctx, app.pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := jobRecs(t, app, "gone")
+	if len(old) != 1 || !old[0].RunAt.Equal(time.Date(2030, 1, 2, 10, 0, 0, 0, time.UTC)) || old[0].Response != "" {
+		t.Fatalf("upgraded row = %+v, want run_at 2030-01-02 10:00 UTC and an empty response", old)
+	}
+	if err := app.prepareJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workJobs(t, app)
+	if got := jobRecs(t, app, "sweep"); count.Load() != 1 || len(got) != 1 || got[0].Response != "swept" {
+		t.Errorf("recurring job on the upgraded table: %d runs, rows %+v", count.Load(), got)
+	}
+}
+
 func TestJobFailures(t *testing.T) {
 	app := newApp(t, nil, func(app *App) {
 		Job(app, "flaky", JobOpts{Retries: 2}, func(c *Ctx, _ struct{}) (string, error) {
