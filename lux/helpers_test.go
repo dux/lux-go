@@ -86,6 +86,9 @@ type Project struct {
 	OwnerRef    string `bun:"owner_ref" lux:"required"`
 }
 
+// Defaults: a project made through project/create starts with a description, a sent "" clears it.
+func (p *Project) Defaults() { p.Description = "-" }
+
 type testProject struct {
 	Ref     string    `json:"ref"`
 	Name    string    `json:"name"`

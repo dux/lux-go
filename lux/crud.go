@@ -75,6 +75,9 @@ func registerCRUD(app *App, s *schema, o registerOptions) {
 			params: createParams,
 			call: func(c *Ctx, fields map[string]json.RawMessage) (any, error) {
 				obj := s.newObject()
+				if d, ok := obj.(Defaulter); ok {
+					d.Defaults()
+				}
 				if err := assign(s, obj, fields); err != nil {
 					return nil, err
 				}

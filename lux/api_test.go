@@ -48,8 +48,13 @@ func TestAPICreateShowUpdateDelete(t *testing.T) {
 	data := decode(t, body)["data"].(map[string]any)
 	ref := data["ref"].(string)
 	wantCreator := map[string]any{"ref": ann.Ref, "name": "Ann", "email": "ann@example.com", "avatar": ""}
-	if !reflect.DeepEqual(data["creator"], wantCreator) || data["owner"].(map[string]any)["name"] != "Bob" || data["description"] != "" {
+	if !reflect.DeepEqual(data["creator"], wantCreator) || data["owner"].(map[string]any)["name"] != "Bob" || data["description"] != "-" {
 		t.Errorf("create data = %v", data)
+	}
+	// Defaults run before the params: a sent zero value wins over the default
+	status, body = call(t, app, "ann@example.com", "project/create", `{"name":"Beta","owner_ref":"`+bob.Ref+`","description":""}`)
+	if status != 200 || decode(t, body)["data"].(map[string]any)["description"] != "" {
+		t.Errorf("create with blank description = %d %s", status, body)
 	}
 
 	status, body = call(t, app, "bob@example.com", "project/show", `{"ref":"`+ref+`"}`)

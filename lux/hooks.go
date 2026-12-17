@@ -9,6 +9,13 @@ type BeforeSaver interface {
 	BeforeSave(c *Ctx, op Action) error
 }
 
+// Defaulter is optional; the generated create calls Defaults on the new record before it decodes
+// the params, so a sent zero value (0, false, "") overrides a default instead of reading as
+// "not sent". Code that builds records itself sets its fields.
+type Defaulter interface {
+	Defaults()
+}
+
 // AfterSaver is optional; Create and Update run it once the row is written, inside the write's
 // transaction: writes done with c join it, and an error rolls everything back. op is Create or
 // Update.

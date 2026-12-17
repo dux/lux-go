@@ -222,6 +222,7 @@ The hooks are optional model methods, the flow of lux-fw's db plugin; their `c` 
 
 | Hook | Runs | lux-fw |
 | --- | --- | --- |
+| `Defaults()` | the generated create, before it decodes the params: a sent zero value overrides the default | column defaults |
 | `BeforeSave(c, op)` | create and update (`op`), before validation: normalize fields, fill defaults | `before :cu` |
 | `Validate(c)` | create and update, after the tag rules | `validate` |
 | `AfterSave(c, op)` | create and update, once the row is written | `after :cu` |
