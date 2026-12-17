@@ -149,7 +149,8 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 ## Models
 
 Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns.
-Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `[]string` (`text[]`), `[]float64` (`double precision[]`) and `map[string]any` (`jsonb`), or a pointer to one; the two slices need `,array`.
+Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `lux.Date` (`date`), `[]string` (`text[]`), `[]float64` (`double precision[]`), `[]lux.Date` (`date[]`) and `map[string]any` (`jsonb`), or a pointer to one; the slices need `,array`.
+`bun:",type:..."` gives a column its own SQL type with the same Go type and default (``Rate float64 `bun:"rate,type:numeric(12,4)"` ``, ``Code string `bun:"code,type:varchar(3)"` ``), for a schema shaped elsewhere.
 A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Short`, `Full` and `Can`.
 `lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
 `immutable` is set on create only: `c.Update` and the generated update fail with a field error `can't be changed` when its value differs from the stored row.
@@ -178,8 +179,12 @@ type Project struct {
 }
 ```
 
+`lux.Date` is a calendar date with no time and no zone, for dates people mean as days (an invoice date, a due date), which a `time.Time` would move across midnight in another zone.
+It is `"2006-01-02"` in JSON and API params; the zero Date is "no date" (`null` in JSON, `""` from `String`).
+Make one with `NewDate`, `ParseDate` or `DateOf(t)` (the day in `t`'s own zone: `DateOf(now.In(zagreb))`); `d.In(loc)` is that day's midnight in `loc`, and `AddDays`, `AddMonths`, `AddYears` (clamped to the month's last day like Ruby's `Date#>>`: Jan 31 plus a month is Feb 28), `Sub` (days), `Before`, `After`, `Compare` and `Format` work on it.
+
 Migrate creates tables, adds missing columns and creates indexes (GIN for arrays and maps).
-It never drops columns, renames or changes types (that is a dated [migration](#migrations)); a column the model lacks is logged.
+It never drops columns, renames or changes types (that is a dated [migration](#migrations)); a column the model lacks is logged, and so is an existing column whose type differs from its field's explicit `type:`.
 A field that turned into a pointer relaxes its column with `DROP NOT NULL`, and drops the default lux gave it as a non-pointer (`''`, `0`, `false`, ...) so a nil value stores NULL; a default the app set itself stays.
 An `Indexes() []lux.Index` method adds composite indexes, named `<table>_<col1>_<col2>_key` when unique, else `_idx`, cut to the 63 bytes Postgres keeps:
 
@@ -460,7 +465,7 @@ A model with a `Scope(c, q *bun.SelectQuery) *bun.SelectQuery` method also gets 
 The generated `create` and `update` take every column but the Record and `readonly` ones, and save through `c.Create` and `c.Update`, so `immutable` and `CanSet` apply: a column the caller may not set fails with a 403 field error.
 The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
 In `update`, `null` on a pointer field clears it (`"due_at": null`); everywhere else `null` counts as absent.
-Custom actions take a params struct; its field types are the model's (`[]float64` is `number[]`), and a `json.RawMessage` field takes any JSON value (a list of objects) for the action to decode:
+Custom actions take a params struct; its field types are the model's (`[]float64` is `number[]`, `lux.Date` is `date`, `[]lux.Date` is `date[]`), and a `json.RawMessage` field takes any JSON value (a list of objects) for the action to decode:
 
 ```go
 lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lux.Ctx, p struct{}) (any, error) {
@@ -494,6 +499,7 @@ The params are key, value pairs and go through every check of `POST /api/group/a
 A refusal fails the page with its status (401, 403, 404, 400), and an unknown action or odd pairs fail it with a 500.
 The same call (name and params, in any order) again in one request returns the first result without running the action.
 The route then only picks the view, and a client that needs the data live calls the same action.
+`app.CallAPI(c, "group/action", params)` is the same call from Go, for seeds and tests that drive an app through its actions: `params` is anything that encodes to a JSON object (a map or a struct, nil for none), every check runs for `c`'s user, the result is the action's Go value, and nothing is cached, so a write runs each time.
 
 ```haml
 - with api $ "project/show" "ref" (.Param "ref")
@@ -858,13 +864,15 @@ mail:
   smtp: {host: smtp.example.com, port: 587, user: bot, password: secret}
 ```
 
-`c.Mail(lux.Message{To, Subject, HTML})` is how an app sends mail: it checks the address (a bad one is returned) and adds the message as the opts of lux's own [job](#jobs) `lux_mail`, in the queue `mail` (4 at a time by default).
+`c.Mail(lux.Message{To, Subject, HTML})` is how an app sends mail: it checks the addresses (a bad one is returned) and adds the message as the opts of lux's own [job](#jobs) `lux_mail`, in the queue `mail` (4 at a time by default).
+`To` is one address (`Ana <ana@example.com>` or bare) or a comma-separated list, `Cc` an optional list like it; every address of both gets the mail.
 It writes through `c.DB()`, so inside `lux.Tx` the mail goes out only if the transaction commits.
 A failed send is retried like any job (60 seconds, then 60% longer each time, 7 attempts), goes to `exceptions_log`, and shows in the job viewer and the job log as `lux_mail`.
 `app.SendMail(ctx, msg)` sends one mail here and now and waits: over SMTP with STARTTLS when the server offers it and PLAIN auth when `user` is set (never in clear text, except to localhost).
 Without `mail.smtp.host` (development) each message is written to `./tmp/mail/<time>-<subject>.html`, the envelope in a comment on top.
 In the test env no mail leaves the process: it goes to `app.SentMail()` (see [Testing an app](#testing-an-app)).
 `Message.Inline` carries files in the mail for the HTML to show as `src="cid:<CID>"` (`lux.Inline{CID: "logo", Type: "image/png", Data: png}`): a reader that blocks remote images still shows them, and the development file has them as `data:` URLs.
+`Message.Attachments` are files the reader downloads (`lux.Attachment{Name: "invoice-1.pdf", Type: "application/pdf", Data: pdf}`): the mail becomes a `multipart/mixed` with the HTML first; the development file lists them in its comment.
 Bodies come from `c.RenderString("mailer", "mailer/login")`; links in them need absolute URLs.
 
 ## Jobs

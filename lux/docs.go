@@ -169,6 +169,10 @@ func (a *App) openAPI(base string) object {
 				schema["type"], schema["items"] = "array", object{"type": "string"}
 			case "number[]":
 				schema["type"], schema["items"] = "array", object{"type": "number"}
+			case "date":
+				schema["type"], schema["format"] = "string", "date"
+			case "date[]":
+				schema["type"], schema["items"] = "array", object{"type": "string", "format": "date"}
 			case "json":
 				// any JSON value: no "type" keyword
 			default:

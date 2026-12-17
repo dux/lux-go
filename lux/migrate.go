@@ -55,6 +55,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 			}
 		}
 	}
+	if err := checkTypes(ctx, pool, s, have); err != nil {
+		return err
+	}
 	for i := range s.fields {
 		f := &s.fields[i]
 		if have[f.column] {
@@ -78,7 +81,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 		if f.indexed {
 			name := pgx.Identifier{Index{Columns: []string{f.column}}.name(s.table)}.Sanitize()
 			using := ""
-			if f.sqlType == "text[]" || f.sqlType == "jsonb" {
+			if strings.HasSuffix(f.sqlType, "[]") || f.sqlType == "jsonb" {
 				using = " USING gin"
 			}
 			if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s%s (%s)", name, table, using, col)); err != nil {
@@ -101,6 +104,66 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, s *schema) error {
 		}
 	}
 	return nil
+}
+
+// checkTypes logs each existing column whose type differs from the explicit type of its field
+// (bun:",type:..."); migrate never retypes a column, that is a dated Migration.
+func checkTypes(ctx context.Context, pool *pgxpool.Pool, s *schema, have map[string]bool) error {
+	want := map[string]string{}
+	for i := range s.fields {
+		if f := &s.fields[i]; f.explicitType && have[f.column] {
+			want[f.column] = f.sqlType
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a
+		WHERE a.attrelid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident($1)) AND a.attnum > 0 AND NOT a.attisdropped`, s.table)
+	if err != nil {
+		return err
+	}
+	types, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) ([2]string, error) {
+		var v [2]string
+		return v, r.Scan(&v[0], &v[1])
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range types {
+		if w, ok := want[t[0]]; ok && canonicalType(w) != t[1] {
+			slog.Warn("lux: column type differs from the model", "table", s.table, "column", t[0], "column_type", t[1], "model_type", w)
+		}
+	}
+	return nil
+}
+
+// canonicalType spells a type the way Postgres' format_type does: "varchar(20)" is
+// "character varying(20)", "decimal(8, 2)" is "numeric(8,2)".
+func canonicalType(t string) string {
+	t = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t)), " ", "")
+	name, rest, _ := strings.Cut(t, "(")
+	array := strings.HasSuffix(t, "[]")
+	if rest == "" {
+		name = strings.TrimSuffix(name, "[]")
+	} else {
+		rest = "(" + strings.TrimSuffix(rest, "[]")
+	}
+	if alias, ok := typeAliases[name]; ok {
+		name = alias
+	}
+	if array {
+		rest += "[]"
+	}
+	return name + rest
+}
+
+var typeAliases = map[string]string{
+	"varchar": "character varying", "charactervarying": "character varying", "char": "character",
+	"int": "integer", "int4": "integer", "int8": "bigint", "int2": "smallint", "decimal": "numeric",
+	"float8": "double precision", "doubleprecision": "double precision", "float4": "real", "bool": "boolean",
+	"timestamp": "timestamp without time zone", "timestamptz": "timestamp with time zone",
+	"timestampwithouttimezone": "timestamp without time zone", "timestampwithtimezone": "timestamp with time zone",
 }
 
 // column is an existing column of a migrated table.

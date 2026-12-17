@@ -22,7 +22,7 @@ type Spec struct {
 // Param is one body key of an action.
 type Param struct {
 	Name     string
-	Type     string // string|integer|number|boolean|string[]|number[]|object|json
+	Type     string // string|integer|number|boolean|date|string[]|number[]|date[]|object|json
 	Desc     string
 	Required bool
 	Nullable bool // null is a value that clears the field, not "absent"
@@ -127,6 +127,10 @@ func paramType(t reflect.Type) (string, bool) {
 		return "string[]", true
 	case reflect.TypeFor[[]float64]():
 		return "number[]", true
+	case reflect.TypeFor[Date]():
+		return "date", true
+	case reflect.TypeFor[[]Date]():
+		return "date[]", true
 	case reflect.TypeFor[map[string]any]():
 		return "object", true
 	case reflect.TypeFor[json.RawMessage]():
@@ -211,6 +215,29 @@ func (a *App) callAction(c *Ctx, act *action, fields map[string]json.RawMessage)
 		}
 	}
 	return act.call(c, fields)
+}
+
+// CallAPI runs the action name for c's user from Go, with every check of POST /api/<name>: the
+// login (unless Public), the param types, unknown and required params, and the APIBefore hooks.
+// params is anything that encodes to a JSON object (a map or a struct), nil for none; the result
+// is the action's Go value, not its JSON. Seeds and tests drive an app through it; it never
+// caches, so a write runs each time.
+func (a *App) CallAPI(c *Ctx, name string, params any) (any, error) {
+	act, ok := a.actions[name]
+	if !ok {
+		return nil, fmt.Errorf("lux: CallAPI: no action %s", name)
+	}
+	fields := map[string]json.RawMessage{}
+	if params != nil {
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return nil, fmt.Errorf("lux: CallAPI %s: %w", name, err)
+		}
+		if err := json.Unmarshal(encoded, &fields); err != nil || fields == nil {
+			return nil, fmt.Errorf("lux: CallAPI %s: params must encode to a JSON object", name)
+		}
+	}
+	return a.callAction(c, act, fields)
 }
 
 // apiCall is the "api" template func: {{api $ "group/action" "key" value ...}} runs the action
@@ -332,6 +359,12 @@ func typeOK(kind string, value json.RawMessage) bool {
 	case "number[]":
 		var v []float64
 		err = json.Unmarshal(value, &v)
+	case "date":
+		var v Date
+		err = json.Unmarshal(value, &v)
+	case "date[]":
+		var v []Date
+		err = json.Unmarshal(value, &v)
 	case "object":
 		var v map[string]any
 		err = json.Unmarshal(value, &v)
@@ -355,6 +388,10 @@ func typeNoun(kind string) string {
 		return "an array of strings"
 	case "number[]":
 		return "an array of numbers"
+	case "date":
+		return "a date (YYYY-MM-DD)"
+	case "date[]":
+		return "an array of dates (YYYY-MM-DD)"
 	case "object":
 		return "an object"
 	}

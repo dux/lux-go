@@ -84,22 +84,23 @@ type schema struct {
 }
 
 type field struct {
-	name      string // Go field name
-	column    string
-	index     []int
-	goType    reflect.Type
-	sqlType   string
-	notNull   bool
-	def       string // SQL default for NOT NULL columns
-	record    bool
-	required  bool
-	unique    bool
-	indexed   bool
-	email     bool
-	readonly  bool
-	immutable bool
-	min, max  *int
-	doc       string
+	name         string // Go field name
+	column       string
+	index        []int
+	goType       reflect.Type
+	sqlType      string
+	explicitType bool // sqlType from bun:",type:..."
+	notNull      bool
+	def          string // SQL default for NOT NULL columns
+	record       bool
+	required     bool
+	unique       bool
+	indexed      bool
+	email        bool
+	readonly     bool
+	immutable    bool
+	min, max     *int
+	doc          string
 }
 
 var modelName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -254,6 +255,8 @@ var sqlTypes = map[reflect.Type][2]string{ // Go type -> SQL type, NOT NULL defa
 	reflect.TypeFor[float64]():        {"double precision", "0"},
 	reflect.TypeFor[bool]():           {"boolean", "false"},
 	reflect.TypeFor[time.Time]():      {"timestamptz", "now()"},
+	reflect.TypeFor[Date]():           {"date", "CURRENT_DATE"},
+	reflect.TypeFor[[]Date]():         {"date[]", "'{}'"},
 	reflect.TypeFor[[]string]():       {"text[]", "'{}'"},
 	reflect.TypeFor[[]float64]():      {"double precision[]", "'{}'"},
 	reflect.TypeFor[map[string]any](): {"jsonb", "'{}'"},
@@ -272,10 +275,16 @@ func newField(model string, bf *bunschema.Field) field {
 	if !ok {
 		panic(fmt.Sprintf("lux: %s.%s: unsupported type %s", model, sf.Name, sf.Type))
 	}
-	if (base == reflect.TypeFor[[]string]() || base == reflect.TypeFor[[]float64]()) && !bf.Tag.HasOption("array") {
+	if base.Kind() == reflect.Slice && !bf.Tag.HasOption("array") {
 		panic(fmt.Sprintf("lux: %s.%s: a %s column needs bun:\"%s,array\"", model, sf.Name, base, bf.Name))
 	}
 	f.sqlType = sql[0]
+	// bun:",type:numeric": the column's own type, same Go type and default (bun fills
+	// UserSQLType with its own guess when the tag has none, so read the tag)
+	if typ, ok := bf.Tag.Option("type"); ok && typ != "" {
+		f.sqlType = strings.ToLower(typ)
+		f.explicitType = true
+	}
 	if f.notNull {
 		f.def = sql[1]
 	}

@@ -26,10 +26,19 @@ import (
 
 // Message is one HTML mail; c.Mail stores it as the opts of a lux_mail job.
 type Message struct {
-	To      string   `json:"to"` // "Ana <ana@example.com>" or a bare address
-	Subject string   `json:"subject"`
-	HTML    string   `json:"html"`
-	Inline  []Inline `json:"inline,omitempty"` // files the HTML shows as src="cid:<CID>"
+	To          string       `json:"to"`           // "Ana <ana@example.com>", a bare address, or a comma-separated list of them
+	Cc          string       `json:"cc,omitempty"` // a list like To, may be empty
+	Subject     string       `json:"subject"`
+	HTML        string       `json:"html"`
+	Inline      []Inline     `json:"inline,omitempty"`      // files the HTML shows as src="cid:<CID>"
+	Attachments []Attachment `json:"attachments,omitempty"` // files attached to the mail
+}
+
+// Attachment is a file attached to a mail, shown by the reader as a download.
+type Attachment struct {
+	Name string `json:"name"` // "racun-2026-1.pdf"
+	Type string `json:"type"` // "application/pdf"
+	Data []byte `json:"data"`
 }
 
 // Inline is a file carried in the mail for its HTML to show, so it needs no fetch: a reader
@@ -58,7 +67,7 @@ func (a *App) registerMailJob() {
 		if err := c.App.deliverMail(c.Context(), m); err != nil {
 			return "", err
 		}
-		return "sent to " + m.to + ": " + msg.Subject, nil
+		return "sent to " + strings.Join(m.rcpt, ", ") + ": " + msg.Subject, nil
 	})
 }
 
@@ -66,19 +75,32 @@ func (a *App) registerMailJob() {
 // returned). It writes through c.DB(), so inside lux.Tx the mail goes out only when the
 // transaction commits; a failed send is retried like any job.
 func (c *Ctx) Mail(msg Message) error {
-	if _, err := mailTo(msg); err != nil {
+	if _, _, err := mailRecipients(msg); err != nil {
 		return err
 	}
 	return c.AddJob(mailJob, msg)
 }
 
-// mailTo is the parsed recipient of msg.
-func mailTo(msg Message) (*mail.Address, error) {
-	to, err := mail.ParseAddress(msg.To)
-	if err != nil {
-		return nil, fmt.Errorf("lux: mail to %q: %w", msg.To, err)
+// mailRecipients are the parsed To (at least one) and Cc (maybe none) of msg.
+func mailRecipients(msg Message) (to, cc []*mail.Address, err error) {
+	if to, err = mail.ParseAddressList(msg.To); err != nil {
+		return nil, nil, fmt.Errorf("lux: mail to %q: %w", msg.To, err)
 	}
-	return to, nil
+	if strings.TrimSpace(msg.Cc) != "" {
+		if cc, err = mail.ParseAddressList(msg.Cc); err != nil {
+			return nil, nil, fmt.Errorf("lux: mail cc %q: %w", msg.Cc, err)
+		}
+	}
+	return to, cc, nil
+}
+
+// addressList is the header value of a parsed address list.
+func addressList(list []*mail.Address) string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = a.String()
+	}
+	return strings.Join(out, ", ")
 }
 
 // SendMail sends msg and waits for the result: over SMTP (STARTTLS when offered, PLAIN auth
@@ -104,17 +126,21 @@ func mailToken() string {
 
 // builtMail is a message ready to deliver: envelope addresses and the RFC 5322 text.
 type builtMail struct {
-	msg      Message
-	from, to string
-	data     []byte
+	msg  Message
+	from string
+	rcpt []string // To and Cc addresses, the SMTP envelope
+	data []byte
 }
 
 func (a *App) buildMail(msg Message) (*builtMail, error) {
-	to, err := mailTo(msg)
+	to, cc, err := mailRecipients(msg)
 	if err != nil {
 		return nil, err
 	}
-	m := &builtMail{msg: msg, to: to.Address}
+	m := &builtMail{msg: msg}
+	for _, addr := range append(append([]*mail.Address{}, to...), cc...) {
+		m.rcpt = append(m.rcpt, addr.Address)
+	}
 	var head strings.Builder
 	if raw := a.Config.Mail.From; raw != "" {
 		from, err := mail.ParseAddress(raw)
@@ -128,38 +154,67 @@ func (a *App) buildMail(msg Message) (*builtMail, error) {
 	if domain == "" {
 		domain = "localhost"
 	}
-	head.WriteString("To: " + to.String() + "\r\n")
+	head.WriteString("To: " + addressList(to) + "\r\n")
+	if len(cc) > 0 {
+		head.WriteString("Cc: " + addressList(cc) + "\r\n")
+	}
 	head.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject) + "\r\n")
 	head.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
 	head.WriteString("Message-ID: <" + mailToken() + "@" + domain + ">\r\nMIME-Version: 1.0\r\n")
 	var body bytes.Buffer
 	body.WriteString(head.String())
-	// with files the HTML is the root part of a multipart/related, each file a part after it
-	boundary := ""
-	if len(msg.Inline) > 0 {
-		boundary = mailToken()
-		body.WriteString("Content-Type: multipart/related; type=\"text/html\"; boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n")
+	// with attachments the mail is a multipart/mixed: the HTML part first, each file after it
+	mixed := ""
+	if len(msg.Attachments) > 0 {
+		mixed = mailToken()
+		body.WriteString("Content-Type: multipart/mixed; boundary=\"" + mixed + "\"\r\n\r\n--" + mixed + "\r\n")
 	}
-	body.WriteString(mailHTMLHead)
-	qp := quotedprintable.NewWriter(&body)
-	_, _ = qp.Write([]byte(msg.HTML))
-	if err := qp.Close(); err != nil {
+	if err := writeHTMLPart(&body, msg); err != nil {
 		return nil, err
 	}
-	for _, in := range msg.Inline {
-		body.WriteString("\r\n--" + boundary + "\r\nContent-Type: " + in.Type + "\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <" + in.CID + ">\r\nContent-Disposition: inline\r\n\r\n")
-		// MIME caps an encoded line at 76 characters
-		enc := base64.StdEncoding.EncodeToString(in.Data)
-		for ; len(enc) > 76; enc = enc[76:] {
-			body.WriteString(enc[:76] + "\r\n")
-		}
-		body.WriteString(enc)
+	for _, at := range msg.Attachments {
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": at.Name})
+		body.WriteString("\r\n--" + mixed + "\r\nContent-Type: " + at.Type + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "\r\n\r\n")
+		writeBase64(&body, at.Data)
 	}
-	if boundary != "" {
-		body.WriteString("\r\n--" + boundary + "--\r\n")
+	if mixed != "" {
+		body.WriteString("\r\n--" + mixed + "--\r\n")
 	}
 	m.data = body.Bytes()
 	return m, nil
+}
+
+// writeHTMLPart writes the HTML with its headers: alone, or with inline files as the root part
+// of a multipart/related, each file a part after it.
+func writeHTMLPart(body *bytes.Buffer, msg Message) error {
+	related := ""
+	if len(msg.Inline) > 0 {
+		related = mailToken()
+		body.WriteString("Content-Type: multipart/related; type=\"text/html\"; boundary=\"" + related + "\"\r\n\r\n--" + related + "\r\n")
+	}
+	body.WriteString(mailHTMLHead)
+	qp := quotedprintable.NewWriter(body)
+	_, _ = qp.Write([]byte(msg.HTML))
+	if err := qp.Close(); err != nil {
+		return err
+	}
+	for _, in := range msg.Inline {
+		body.WriteString("\r\n--" + related + "\r\nContent-Type: " + in.Type + "\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <" + in.CID + ">\r\nContent-Disposition: inline\r\n\r\n")
+		writeBase64(body, in.Data)
+	}
+	if related != "" {
+		body.WriteString("\r\n--" + related + "--\r\n")
+	}
+	return nil
+}
+
+// writeBase64 writes data base64 encoded in lines of 76 characters, the MIME limit.
+func writeBase64(body *bytes.Buffer, data []byte) {
+	enc := base64.StdEncoding.EncodeToString(data)
+	for ; len(enc) > 76; enc = enc[76:] {
+		body.WriteString(enc[:76] + "\r\n")
+	}
+	body.WriteString(enc)
 }
 
 func (a *App) deliverMail(ctx context.Context, m *builtMail) error {
@@ -212,7 +267,15 @@ func (a *App) writeMail(m *builtMail) error {
 	for _, in := range m.msg.Inline {
 		html = strings.ReplaceAll(html, "cid:"+in.CID, "data:"+in.Type+";base64,"+base64.StdEncoding.EncodeToString(in.Data))
 	}
-	head := fmt.Sprintf("<!--\nFrom: %s\nTo: %s\nSubject: %s\n-->\n", a.Config.Mail.From, m.msg.To, m.msg.Subject)
+	head := fmt.Sprintf("<!--\nFrom: %s\nTo: %s\n", a.Config.Mail.From, m.msg.To)
+	if m.msg.Cc != "" {
+		head += "Cc: " + m.msg.Cc + "\n"
+	}
+	head += "Subject: " + m.msg.Subject + "\n"
+	for _, at := range m.msg.Attachments {
+		head += fmt.Sprintf("Attachment: %s (%s, %d bytes)\n", at.Name, at.Type, len(at.Data))
+	}
+	head += "-->\n"
 	path := filepath.Join(dir, name)
 	// write then rename, so a reader watching the dir never sees half a mail
 	if err := os.WriteFile(path+".tmp", []byte(head+html), 0o644); err != nil {
@@ -267,8 +330,10 @@ func (a *App) smtpMail(ctx context.Context, m *builtMail) error {
 	if err := c.Mail(m.from); err != nil {
 		return err
 	}
-	if err := c.Rcpt(m.to); err != nil {
-		return err
+	for _, rcpt := range m.rcpt {
+		if err := c.Rcpt(rcpt); err != nil {
+			return err
+		}
 	}
 	w, err := c.Data()
 	if err != nil {

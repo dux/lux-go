@@ -171,7 +171,10 @@ func fakeSMTPServer(t *testing.T) (int, <-chan fakeSMTP) {
 				m.from = line[len("MAIL FROM:"):]
 				_ = tp.PrintfLine("250 ok")
 			case strings.HasPrefix(cmd, "RCPT TO:"):
-				m.to = line[len("RCPT TO:"):]
+				if m.to != "" {
+					m.to += " "
+				}
+				m.to += line[len("RCPT TO:"):] // every recipient, space-separated
 				_ = tp.PrintfLine("250 ok")
 			case cmd == "DATA":
 				_ = tp.PrintfLine("354 go on")
@@ -191,6 +194,64 @@ func fakeSMTPServer(t *testing.T) (int, <-chan fakeSMTP) {
 		}
 	}()
 	return ln.Addr().(*net.TCPAddr).Port, got
+}
+
+// Several To and Cc addresses all get the mail; attachments make it a multipart/mixed whose
+// first part is the HTML (with its inline files) and the rest the files.
+func TestMailRecipientsAndAttachments(t *testing.T) {
+	app := newApp(t, nil, nil)
+	app.Config.Env = "development"
+	port, got := fakeSMTPServer(t)
+	cfg := &app.Config.Mail
+	cfg.From = "Izlazni <bot@izlazni.com>"
+	cfg.SMTP.Host, cfg.SMTP.Port, cfg.SMTP.User, cfg.SMTP.Password = "127.0.0.1", port, "user", "pass"
+	pdf := bytes.Repeat([]byte("%PDF-1.7 "), 30)
+	msg := Message{
+		To: "Ana <ana@example.com>, bob@example.com", Cc: "cc@example.com", Subject: "Račun 1-1-1", HTML: `<img src="cid:logo">Račun`,
+		Inline:      []Inline{{CID: "logo", Type: "image/png", Data: []byte{0x89, 'P'}}},
+		Attachments: []Attachment{{Name: "račun 1-1-1.pdf", Type: "application/pdf", Data: pdf}},
+	}
+	if err := app.SendMail(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	m := <-got
+	if m.to != "<ana@example.com> <bob@example.com> <cc@example.com>" {
+		t.Errorf("envelope recipients = %q", m.to)
+	}
+	parsed, err := mail.ReadMessage(strings.NewReader(m.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Header.Get("To") != `"Ana" <ana@example.com>, <bob@example.com>` || parsed.Header.Get("Cc") != "<cc@example.com>" {
+		t.Errorf("headers = %v", parsed.Header)
+	}
+	kind, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/mixed" {
+		t.Fatalf("content type = %q, %v", kind, err)
+	}
+	parts := multipart.NewReader(parsed.Body, params["boundary"])
+	part, err := parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type")); kind != "multipart/related" {
+		t.Errorf("first part = %q", kind)
+	}
+	part, err = parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+	if err != nil || !bytes.Equal(body, pdf) || part.FileName() != "račun 1-1-1.pdf" || part.Header.Get("Content-Type") != "application/pdf" {
+		t.Errorf("attachment = %q %v, %v", part.FileName(), part.Header, err)
+	}
+	if _, err := parts.NextPart(); err != io.EOF {
+		t.Errorf("extra part: %v", err)
+	}
+
+	if err := system(app).Mail(Message{To: "ana@example.com", Cc: "not an address", Subject: "x"}); err == nil || !strings.Contains(err.Error(), `lux: mail cc "not an address"`) {
+		t.Errorf("bad cc = %v", err)
+	}
 }
 
 func TestMailSMTP(t *testing.T) {

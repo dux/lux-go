@@ -214,8 +214,11 @@ func assign(s *schema, obj Model, fields map[string]json.RawMessage) error {
 			target = target.Elem()
 		}
 		if err := json.Unmarshal(raw, target.Addr().Interface()); err != nil {
-			if target.Type() == reflect.TypeFor[time.Time]() {
+			switch target.Type() {
+			case reflect.TypeFor[time.Time]():
 				return InvalidField(col, "must be an RFC 3339 time")
+			case reflect.TypeFor[Date]():
+				return InvalidField(col, "must be a date (YYYY-MM-DD)")
 			}
 			return InvalidField(col, "is invalid")
 		}
