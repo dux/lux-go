@@ -257,9 +257,10 @@ func (a *App) jobOpts(name string, opts any) (*job, []byte, error) {
 }
 
 // migrateJobs creates lux_jobs, LuxJob's table. An app ported from lux-fw finds LuxJob's own
-// table there (varchar text, timestamps without time zone written as UTC, a nullable response)
-// and gets it upgraded to this shape once: a parameter compared with a varchar column and used
-// as text elsewhere in one query is refused (42P08).
+// table there (varchar text, timestamps without time zone written as UTC) and gets it upgraded
+// to this shape once: a parameter compared with a varchar column and used as text elsewhere in
+// one query is refused (42P08). The response stays nullable, as lux-fw writes it (a blank value
+// is NULL there), so a lux-fw rollback on the same database runs its db:am without a change.
 func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS lux_jobs (
@@ -269,27 +270,31 @@ func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 			retry_count integer NOT NULL DEFAULT 0,
 			run_at timestamptz NOT NULL,
 			status_sid text NOT NULL DEFAULT 's',
-			response text NOT NULL DEFAULT '',
+			response text,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now()
 		)`,
 		`DO $$ BEGIN
 			IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
 				AND table_name = 'lux_jobs' AND column_name = 'run_at' AND data_type = 'timestamp without time zone') THEN
-				UPDATE lux_jobs SET response = '' WHERE response IS NULL;
 				ALTER TABLE lux_jobs
 					ALTER COLUMN name TYPE text,
 					ALTER COLUMN status_sid TYPE text,
 					ALTER COLUMN status_sid SET DEFAULT 's',
 					ALTER COLUMN response TYPE text,
-					ALTER COLUMN response SET DEFAULT '',
-					ALTER COLUMN response SET NOT NULL,
 					ALTER COLUMN run_at TYPE timestamptz USING run_at AT TIME ZONE 'UTC',
 					ALTER COLUMN created_at TYPE timestamptz USING created_at AT TIME ZONE 'UTC',
 					ALTER COLUMN created_at SET DEFAULT now(),
 					ALTER COLUMN updated_at TYPE timestamptz USING updated_at AT TIME ZONE 'UTC',
 					ALTER COLUMN updated_at SET DEFAULT now();
 				DROP INDEX IF EXISTS lux_jobs_run_at_index;
+			END IF;
+		END $$`,
+		// tables made before the response was nullable
+		`DO $$ BEGIN
+			IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'lux_jobs' AND column_name = 'response' AND is_nullable = 'NO') THEN
+				ALTER TABLE lux_jobs ALTER COLUMN response DROP NOT NULL, ALTER COLUMN response DROP DEFAULT;
 			END IF;
 		END $$`,
 		`CREATE INDEX IF NOT EXISTS lux_jobs_run_at_idx ON lux_jobs (run_at)`,

@@ -39,7 +39,7 @@ type jobRecord struct {
 }
 
 // jobColumns read a row.
-const jobColumns = "ref, name, opts, retry_count, run_at, status_sid, response, created_at, updated_at"
+const jobColumns = "ref, name, opts, retry_count, run_at, status_sid, coalesce(response, '') AS response, created_at, updated_at"
 
 func (r *jobRecord) fields() []any {
 	return []any{&r.Ref, &r.Name, &r.Opts, &r.RetryCount, &r.RunAt, &r.Status, &r.Response, &r.CreatedAt, &r.UpdatedAt}

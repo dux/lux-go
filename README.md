@@ -914,7 +914,8 @@ What it returns is its response, of which the row keeps the first 255 characters
 `c.Logf(format, args...)` writes a line to the [job log](#job-log); outside a job it goes to slog, so helpers shared with requests can call it.
 
 A job's rows live in `lux_jobs`, which Migrate creates: `ref`, `name`, `opts`, `retry_count`, `run_at`, `status_sid` (`s` scheduled, `r` running, `f` failed, `d` done, `x` permanently failed), `response`, `created_at` and `updated_at`.
-An app ported from lux-fw keeps LuxJob's own table and its rows: Migrate upgrades it once to this shape (`text` for its varchar columns, `timestamptz` for its timestamps, read as UTC, and an empty `response` for a null one).
+An app ported from lux-fw keeps LuxJob's own table and its rows: Migrate upgrades it once to this shape (`text` for its varchar columns, `timestamptz` for its timestamps, read as UTC).
+`response` is nullable and a null one reads as empty, the way lux-fw writes it, so a lux-fw rollback runs its `db:am` on the same table without changing it.
 A recurring job (`Every` or `Cron`) has one row, which the runner creates when it starts: an `Every` job first runs then, a `Cron` job at its next match.
 Each time it starts its `run_at` moves ahead, `Every` later or to the next match, so a `Cron` job keeps its times however long a run takes or a deploy lasts; one that was due while no runner ran runs once, then waits for its next match.
 A one-off job gets a row each time it is added, deleted once it succeeded.
