@@ -47,6 +47,7 @@ type App struct {
 	byName   map[string]*schema
 	byType   map[reflect.Type]*schema
 	actions  map[string]*action
+	routes   []route // every registered pattern, for bin/app lux routes
 	users    *userSource
 	debug    atomic.Bool // the verbose log (Debug)
 	devRecs  devRecords  // the dev menu's recent requests
@@ -188,6 +189,7 @@ func (a *App) Before(h HandlerFunc) {
 func (a *App) Handle(pattern string, h HandlerFunc) {
 	a.mustNotStart()
 	a.mux.Handle(pattern, a.wrap(h))
+	a.addRoute("", pattern, callerOutsideLux())
 }
 
 func (a *App) Get(path string, h HandlerFunc) { a.Handle("GET "+path, h) }
@@ -221,17 +223,17 @@ func (a *App) Handler() http.Handler {
 	if a.users != nil {
 		a.registerAuthActions()
 	}
-	a.mux.Handle("GET /api", a.wrap(a.serveDocs))
-	a.mux.Handle("GET /api/{$}", a.wrap(a.serveDocs))
-	a.mux.Handle("GET /api/openapi.json", a.wrap(a.serveOpenAPI))
-	a.mux.Handle("POST /api/{model}/{action}", a.wrap(a.serveAction))
-	a.mux.Handle("/api/", a.wrap(a.serveAPINotFound))
-	a.mux.Handle("GET "+streamPath, a.wrap(a.serveStream))
+	a.mountLux("GET /api", a.wrap(a.serveDocs))
+	a.mountLux("GET /api/{$}", a.wrap(a.serveDocs))
+	a.mountLux("GET /api/openapi.json", a.wrap(a.serveOpenAPI))
+	a.mountLux("POST /api/{model}/{action}", a.wrap(a.serveAction))
+	a.mountLux("/api/", a.wrap(a.serveAPINotFound))
+	a.mountLux("GET "+streamPath, a.wrap(a.serveStream))
 	if len(a.Config.Locale.Client) > 0 {
-		a.mux.Handle("GET "+localePath+"{topic}/{file}", a.wrap(a.serveLocale))
+		a.mountLux("GET "+localePath+"{topic}/{file}", a.wrap(a.serveLocale))
 	}
 	if a.Config.Auth.Path != "" {
-		a.mux.Handle("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
+		a.mountLux("GET "+a.Config.Auth.Path, a.wrap(a.serveAuthCog))
 	}
 	if len(a.jobs) > 0 && a.Config.Jobs.Path != "" {
 		a.registerJobViewer()
@@ -242,7 +244,7 @@ func (a *App) Handler() http.Handler {
 		}
 		// "GET /" would conflict with the method-less "/api/"; app routes stay more specific.
 		files := http.FileServer(http.Dir(a.Config.Static))
-		a.mux.Handle("/", a.wrap(func(c *Ctx) error {
+		a.mountLux("/", a.wrap(func(c *Ctx) error {
 			if c.R.Method != http.MethodGet && c.R.Method != http.MethodHead {
 				c.W.Header().Set("Allow", "GET, HEAD")
 				return missError(c.R, http.StatusMethodNotAllowed, "GET, HEAD")

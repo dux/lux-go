@@ -76,6 +76,7 @@ func (g *Group) Before(hooks ...HandlerFunc) *Group {
 func (g *Group) Handle(pattern string, h HandlerFunc) {
 	g.app.mustNotStart()
 	g.mux.Handle(pattern, g.app.wrap(h))
+	g.app.addRoute(g.name, pattern, callerOutsideLux())
 }
 
 func (g *Group) Get(path string, h HandlerFunc) { g.Handle("GET "+path, h) }

@@ -32,7 +32,7 @@ var devJS []byte
 // devMenu: the dev menu runs in development, not in tests.
 func (a *App) devMenu() bool { return a.Config.Env == "development" }
 
-// devRecord is one finished request as the dev menu and bin/app profile show it.
+// devRecord is one finished request as the dev menu and bin/app lux profile show it.
 type devRecord struct {
 	ID      string         `json:"id"`
 	Method  string         `json:"method"`
@@ -91,7 +91,7 @@ func (s *devRecords) get(id string) *devRecord {
 	return s.byID[id]
 }
 
-// startDev gives a request its debugLog when the dev menu, a profile (bin/app profile) or the
+// startDev gives a request its debugLog when the dev menu, a profile (bin/app lux profile) or the
 // verbose log needs it.
 func (a *App) startDev(c *Ctx, r *http.Request) {
 	_, profiled := r.Context().Value(profileKey{}).(*devRecord)

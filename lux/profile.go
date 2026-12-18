@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,7 +14,7 @@ import (
 
 // A request profile: what a request rendered, the SQL it ran grouped by shape with the labels
 // that point at caching and batching work, and its cache hits and misses. The dev menu shows it
-// for browser requests; bin/app profile runs a request in process, twice for a GET so the second
+// for browser requests; bin/app lux profile runs a request in process, twice for a GET so the second
 // run shows a warm cache, and can add EXPLAIN ANALYZE per SELECT shape.
 
 // nPlusOne is how many runs of one shape from one app line make it an N+1.
@@ -224,7 +223,7 @@ func buildCacheStats(lookups []cacheLookup) []devCacheStat {
 	return stats
 }
 
-// devReport is a profile as bin/app profile prints it: a request, and for a GET the run before
+// devReport is a profile as bin/app lux profile prints it: a request, and for a GET the run before
 // it, on a cold cache.
 type devReport struct {
 	*devRecord
@@ -482,7 +481,7 @@ func (e *devExplain) walk(n planNode) {
 	}
 }
 
-// profileKey carries the record a profiled request fills (bin/app profile).
+// profileKey carries the record a profiled request fills (bin/app lux profile).
 type profileKey struct{}
 
 // runProfile is the profile command.
@@ -490,45 +489,24 @@ func runProfile(ctx context.Context, a *App, args Args, out io.Writer) error {
 	if !a.Config.Dev() {
 		return fmt.Errorf("profile: refused in %s, it is for development", a.Config.Env)
 	}
-	method, target, body, as := http.MethodGet, "", "", args.String("as")
-	explain, asJSON, pos := args.Bool("explain"), args.Bool("json"), args.Pos()
-	if len(pos) > 0 && slices.Contains([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, strings.ToUpper(pos[0])) {
-		method, pos = strings.ToUpper(pos[0]), pos[1:]
+	explain, asJSON := args.Bool("explain"), args.Bool("json")
+	method, target, body, err := requestArgs(args)
+	if err != nil {
+		return err
 	}
-	switch len(pos) {
-	case 2:
-		body = pos[1]
-		fallthrough
-	case 1:
-		target = pos[0]
-	default:
-		return args.Usage()
+	host, path, err := a.cliTarget(target, args.Usage())
+	if err != nil {
+		return fmt.Errorf("profile: %w", err)
 	}
-	host := a.Config.Host
-	if u, err := url.Parse(target); err == nil && u.Host != "" {
-		host, target = u.Scheme+"://"+u.Host, u.RequestURI()
-	}
-	if !strings.HasPrefix(target, "/") {
-		return fmt.Errorf("profile: %q is not a path\n%w", target, args.Usage())
-	}
-	base, err := url.Parse(host)
+	user, err := a.cliUser(ctx, args.String("as"))
 	if err != nil {
 		return err
 	}
 	run := func() (*devRecord, error) {
 		rec := &devRecord{}
-		r := httptest.NewRequestWithContext(context.WithValue(ctx, profileKey{}, rec), method, target, strings.NewReader(body))
-		r.Host, r.RemoteAddr = base.Host, "127.0.0.1:1"
-		r.Header.Set("Accept", "text/html, application/json")
-		if body != "" {
-			r.Header.Set("Content-Type", "application/json")
-		}
-		if as != "" {
-			r.Header.Set("Authorization", "Bearer "+as)
-		}
-		a.Handler().ServeHTTP(httptest.NewRecorder(), r)
+		a.Handler().ServeHTTP(httptest.NewRecorder(), cliRequest(context.WithValue(ctx, profileKey{}, rec), method, host, path, body, user))
 		if rec.ID == "" {
-			return nil, fmt.Errorf("profile: %s %s was not profiled (a dev or health path?)", method, target)
+			return nil, fmt.Errorf("profile: %s %s was not profiled (a dev or health path?)", method, path)
 		}
 		return rec, nil
 	}

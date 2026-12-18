@@ -32,7 +32,7 @@ func (a *App) initDebug() {
 }
 
 // debugLog collects the views, SQL and cache lookups of one request in development: the dev menu
-// and bin/app profile show them, and with the verbose log on serve prints the views and SQL
+// and bin/app lux profile show them, and with the verbose log on serve prints the views and SQL
 // under the request line, in one write so concurrent requests do not interleave.
 type debugLog struct {
 	id      string // the dev menu's request id (X-Lux-Dev)

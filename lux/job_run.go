@@ -453,7 +453,7 @@ func cutRunes(s string, n int) string {
 }
 
 // RunJob runs the job name now, in this goroutine and outside the queue (no lux_jobs row is read
-// or written), and returns its response: what bin/app job does, and how a test runs a job.
+// or written), and returns its response: what bin/app lux job does, and how a test runs a job.
 func (a *App) RunJob(ctx context.Context, name string, opts any) (string, error) {
 	return a.runJobNow(ctx, name, opts, nil)
 }

@@ -305,7 +305,7 @@ func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// printJobs is bin/app jobs: each job with its schedule, status, last and next run.
+// printJobs is bin/app lux jobs: each job with its schedule, status, last and next run.
 func (a *App) printJobs(ctx context.Context, out io.Writer) error {
 	rows, err := a.jobRows(ctx)
 	if err != nil {

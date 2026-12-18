@@ -25,7 +25,7 @@ type Ctx struct {
 	userRef    string
 	user       Model // loaded lazily from userRef when nil
 	system     bool
-	devUser    bool           // the user came from the dev Bearer impersonation (resolveUser)
+	devUser    bool           // the user came from the dev Bearer impersonation or a CLI --as (resolveUser)
 	tx         *txState       // set inside lux.Tx
 	sess       *Session       // shared by copies; set per request, in memory for NewCtx
 	locale     string         // from the URL prefix or the session; "" = Config.Locale.Default

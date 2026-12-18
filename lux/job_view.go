@@ -29,9 +29,9 @@ var jobViewTemplate = template.Must(template.New("jobs").Funcs(template.FuncMap{
 // registerJobViewer mounts the viewer's routes; Handler calls it when the app has jobs.
 func (a *App) registerJobViewer() {
 	p := a.Config.Jobs.Path
-	a.mux.Handle("GET "+p, a.wrap(a.jobPage(a.serveJobs)))
-	a.mux.Handle("GET "+p+"/{name}", a.wrap(a.jobPage(a.serveJob)))
-	a.mux.Handle("POST "+p+"/{name}/add", a.wrap(a.jobPage(a.serveJobAdd)))
+	a.mountLux("GET "+p, a.wrap(a.jobPage(a.serveJobs)))
+	a.mountLux("GET "+p+"/{name}", a.wrap(a.jobPage(a.serveJob)))
+	a.mountLux("POST "+p+"/{name}/add", a.wrap(a.jobPage(a.serveJobAdd)))
 }
 
 // jobPage lets only admins through: a guest is sent to sign in (auth.path), anyone else is

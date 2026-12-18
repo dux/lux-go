@@ -267,10 +267,10 @@
 
   const labelClass = { 'n+1': 'n1', dup: 'dup', miss: 'miss', 'by-ref': 'byref' }
 
-  // the shell line that profiles a request again: bin/app profile [METHOD] 'PATH' --as EMAIL
+  // the shell line that profiles a request again: bin/app lux profile [METHOD] 'PATH' --as EMAIL
   const profileCommand = (r) => {
     const quote = (s) => `'${s.replace(/'/g, `'\\''`)}'`
-    return ['bin/app profile', r.method == 'GET' ? '' : r.method, quote(r.path), r.user ? `--as ${r.user}` : '']
+    return ['bin/app lux profile', r.method == 'GET' ? '' : r.method, quote(r.path), r.user ? `--as ${r.user}` : '']
       .filter(Boolean).join(' ')
   }
 

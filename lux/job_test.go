@@ -317,7 +317,7 @@ func TestJobLogAndCommands(t *testing.T) {
 		t.Fatalf("runJobNow = %q, %v", resp, err)
 	}
 	if got := jobRecs(t, app, "echo"); len(got) != 0 {
-		t.Errorf("bin/app job wrote a row: %+v", got[0])
+		t.Errorf("bin/app lux job wrote a row: %+v", got[0])
 	}
 	file, err := os.ReadFile(app.Config.Jobs.Log)
 	if err != nil {
@@ -343,7 +343,7 @@ func TestJobLogAndCommands(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^echo\s+default\s+every 30m\s+Done\s+\d+s ago\s+in (29|30)m\s+ok 3$`).MatchString(out.String()) ||
 		!regexp.MustCompile(`(?m)^adhoc\s+default\s+on demand\s+-\s+-\s+-\s*$`).MatchString(out.String()) ||
 		!regexp.MustCompile(`(?m)^lux_mail\s+mail\s+on demand\s`).MatchString(out.String()) {
-		t.Errorf("bin/app jobs =\n%s", out.String())
+		t.Errorf("bin/app lux jobs =\n%s", out.String())
 	}
 }
 

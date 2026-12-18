@@ -22,6 +22,7 @@ import (
 //		Stripe struct{ Key string `yaml:"key"` } `yaml:"stripe"`
 //	}
 type Config struct {
+	full   any    // the whole struct LoadConfig filled (the app's), for bin/app lux config
 	Env    string `yaml:"-"`      // development | production | test
 	Host   string `yaml:"host"`   // public base URL, e.g. http://lvh.me:3000
 	Listen string `yaml:"listen"` // env PORT overrides to "127.0.0.1:"+PORT
@@ -227,7 +228,7 @@ func LoadConfig(target interface{ luxConfig() *Config }, path string) error {
 	if err := base.Decode(target); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	cfg.Env = env
+	cfg.Env, cfg.full = env, target
 	if v := os.Getenv("HOST"); v != "" {
 		cfg.Host = v
 	}

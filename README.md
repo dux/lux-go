@@ -50,10 +50,27 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 | `serve` | `app.Run()`, which loads views and locales (production), migrates when `db.migrate`, runs the `OnServe` steps, starts the [job](#jobs) runner, serves, and shuts down gracefully on SIGINT/SIGTERM |
 | `migrate` | `app.Migrate(ctx)`: the lux tables, the dated [Migrations](#migrations), the model schema, then the `OnMigrate` steps |
 | `seed` | migrates, then `app.Seed(ctx)`: the `OnSeed` steps, refused in production |
-| `profile` | profiles one request in development, see [Profile](#profile) |
+| `lux` | the [lux tools](#lux-tools), each a subcommand: `bin/app lux render /x` |
+| `help` | lists every command as it is run, groups with their subcommands indented, options included, then the [scripts](#scripts); a bare `bin/app` does the same |
+
+### Lux tools
+
+`bin/app lux <tool>` runs one (`lux/cmd_lux_<tool>.go`); `bin/app lux` lists them.
+The name `lux` is reserved, so an app may have its own `render` or `db`.
+
+| Tool | What |
+| --- | --- |
+| `render [METHOD] PATH [JSON body] [--as EMAIL] [--info] [--write]` | runs one request through the whole app, as from loopback, and prints the body (a JSON reply indented), or with `--info` its status, time and headers; a status of 400 or more fails |
+| `routes [--filter TEXT]` | every route in registration order with the file and line that registered it (`lux` for lux's own, its group for a group route), then the API actions; an app's registration helper calls `lux.RouteHelper()` first, as a test helper calls `t.Helper()`, so the line shown is its caller's |
+| `api [ACTION] [JSON params] [--as EMAIL] [--write]` | calls an action through `CallAPI`, with every check of `POST /api/<action>`, and prints its JSON reply; without `ACTION` lists the actions with their params (`*` required) |
+| `db [--sql QUERY] [psql args]` | `psql` on `db.url` (the pgx `pool_` parameters dropped) |
+| `config [KEY]` | the app's whole config struct as loaded for `LUX_ENV`, env overrides applied, every secret, password, token and key and URL password masked; `KEY` picks a part (`db`, `db.url`) |
+| `profile ...` | profiles one request, development only, see [Profile](#profile) |
 | `jobs` | lists the [jobs](#jobs) with their schedule, status, last and next run and response |
-| `job` | `bin/app job <name> [json opts]` runs a job now, in the foreground and outside the queue, and prints its log lines; exits 1 when it fails |
-| `help` | lists every command as it is run, subcommands and options included, then the [scripts](#scripts); a bare `bin/app` does the same |
+| `job <name> [json opts]` | runs a job now, in the foreground and outside the queue, and prints its log lines; exits 1 when it fails |
+
+`--as` signs the request in as a user by email or ref, in any environment: the command hands the user to the request in process, so it is no way in from the network, and `c.Impersonated()` is true.
+In production `render` refuses a method other than GET or HEAD, and `api` any action, without `--write`.
 
 An app adds its own as `lux.Command`, one per file, `app/code/cmd_<name>.go`, passed to `lux.Main`:
 
@@ -765,7 +782,7 @@ Cmd/ctrl + right click anywhere opens the menu (a plain right click keeps the br
 It is plain JS in a shadow DOM, so it works with any front end and the app's CSS never reaches it; a static page (no layout render) adds `<script src="/lux/dev.js" defer></script>` itself.
 
 * Verbose log: the on/off switch of the [verbose log](#verbose-log).
-* Requests: the page's request with its status and time, then up to 3 later HTML responses for other URLs (an open dialog, a fragment). `report` copies the request's profile as Markdown, `cmd` the `bin/app profile` line that runs it again as the same user.
+* Requests: the page's request with its status and time, then up to 3 later HTML responses for other URLs (an open dialog, a fragment). `report` copies the request's profile as Markdown, `cmd` the `bin/app lux profile` line that runs it again as the same user.
   Under each, one templates line (file count and the page's own template), one SQL line (query count, time, shapes and the shapes per label as in [Profile](#profile)) and the cache reads.
   A click on the templates line opens the templates dialog: the views, partials and layout, each file once in render order with its render count (render times are in the [verbose log](#verbose-log) and [Profile](#profile)); a click opens the file in VS Code (`vscode://file/...`), `copy` copies its `./` path, `copy all` every path.
   A click on the SQL line opens the SQL dialog, in run order (every query) or by shape (the most time first, with the app lines that ran it); each formatted, with its time, share of the SQL time, rows, the cache it fills, its labels and, for a query, `same as #N` for an exact repeat. Above them the totals (queries, time, rows, shapes, repeats, slowest, count per statement). A click on an app line opens it, `copy` copies one query, `copy all` every query with its stats as SQL comments.
@@ -779,20 +796,20 @@ The menu's endpoints answer only loopback requests (a dev proxy such as dboss pa
 | --- | --- |
 | `GET /lux/dev.js` | the menu |
 | `GET`, `POST /lux/dev/debug` | the verbose log switch |
-| `GET /lux/dev/requests/<id>` | `{root, request: {method, path, status, ms, user, views: [{file, ms, count}], sql, sql_ms, groups, queries, cache}}` (`groups`, `queries` and `cache` as `bin/app profile --json`); `root` is the working dir the view and app files are relative to; `?format=text` or `?format=md` answers the profile report instead |
+| `GET /lux/dev/requests/<id>` | `{root, request: {method, path, status, ms, user, views: [{file, ms, count}], sql, sql_ms, groups, queries, cache}}` (`groups`, `queries` and `cache` as `bin/app lux profile --json`); `root` is the working dir the view and app files are relative to; `?format=text` or `?format=md` answers the profile report instead |
 | `GET /lux/dev/users?q=` | up to 20 `{ref, email, name}` |
 | `GET /lux/dev/logout?to=<path>` | clears the session and redirects to `to` (a local path, else `/`) |
 
 ## Profile
 
-`bin/app profile [METHOD] PATH [JSON body] [--as EMAIL] [--explain] [--json]` runs one request inside the app, in development only, and reports the SQL it ran, its cache reads and the views it rendered.
+`bin/app lux profile [METHOD] PATH [JSON body] [--as EMAIL] [--explain] [--json]` runs one request inside the app, in development only, and reports the SQL it ran, its cache reads and the views it rendered.
 It goes through the whole app like a browser request from loopback (`--as` is the dev Bearer impersonation, `PATH` may be a full URL for another host).
 A GET or HEAD runs twice and the report is the second run, on the cache the first one filled: the SQL a warm server sends, with the cold run's totals next to it.
 Any other method runs once, since it writes.
 
 ```sh
-bin/app profile /spaces/k3x9 --as ana@example.com --explain
-bin/app profile POST /api/task/list '{"board_ref":"x"}' --as ana@example.com --json
+bin/app lux profile /spaces/k3x9 --as ana@example.com --explain
+bin/app lux profile POST /api/task/list '{"board_ref":"x"}' --as ana@example.com --json
 ```
 
 ```
@@ -950,7 +967,7 @@ A job is added by:
 * `c.AddJob(name, opts)` (`LuxJob.add`): a one-off job gets a new row, due at once; a recurring job's row takes the opts and is due at once. The opts are checked against the job's, and it writes through `c.DB()`, so inside `lux.Tx` the job is added only if the transaction commits.
 * the viewer's Run or Add to queue, which do the same.
 
-`bin/app job <name> [json opts]` runs a job here and now in the foreground, outside the queue, without reading or writing a row; `app.RunJob(ctx, name, opts)` does the same from Go and returns the response, e.g. in a test.
+`bin/app lux job <name> [json opts]` runs a job here and now in the foreground, outside the queue, without reading or writing a row; `app.RunJob(ctx, name, opts)` does the same from Go and returns the response, e.g. in a test.
 
 ### Runner
 

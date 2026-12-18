@@ -77,9 +77,9 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 	if err := runCommand("help", nil, boot, testCommands, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"bin/app serve", "bin/app seed", "bin/app job <name> [json opts]",
-		"bin/app sync [station] [--since DATE] [--dry]", "pulls the readings once",
-		"bin/app rule lint [id]", "bin/app rule run <id> [--field REF]", "bin/app help",
+	for _, want := range []string{"  bin/app serve", "  bin/app seed", "  bin/app lux ", "\n    job <name> [json opts]", "\n    render [METHOD] PATH",
+		"  bin/app sync [station] [--since DATE] [--dry]", "pulls the readings once",
+		"  bin/app rule ", "\n    lint [id]", "\n    run <id> [--field REF]", "bin/app help",
 		"scripts (bin/app.d):", "bin/app build", "build the app", "bin/app test"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help lacks %q:\n%s", want, out.String())
@@ -99,8 +99,12 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := runCommand("rule", nil, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "bin/app rule run <id>") {
+	if err := runCommand("rule", nil, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app rule <command>") || !strings.Contains(out.String(), "\n  run <id> [--field REF]") {
 		t.Errorf("group help: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := runCommand("lux", []string{"profile", "--help"}, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app lux profile [METHOD] PATH [JSON body] [--as EMAIL]") {
+		t.Errorf("lux profile --help: %v\n%s", err, out.String())
 	}
 
 	for _, c := range []struct {
@@ -114,6 +118,8 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 		{"sync", []string{"--sicne", "x"}, testCommands, "unknown option --sicne"},
 		{"build", nil, testCommands, "run it as bin/app build"},
 		{"help", nil, []Command{{Name: "migrate", Run: noRun}}, `command "migrate" is defined twice`},
+		{"help", nil, []Command{{Name: "lux", Run: noRun}}, `command "lux" is defined twice`},
+		{"lux", []string{"rendr"}, testCommands, `unknown command "lux rendr"`},
 		{"help", nil, []Command{{Name: "test", Run: noRun}}, `command "test" is defined twice`},
 		{"help", nil, []Command{{Name: "half"}}, `command "half" needs either Run or Sub`},
 	} {

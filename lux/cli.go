@@ -65,7 +65,7 @@ type Opt struct {
 }
 
 func builtinCommands() []Command {
-	return []Command{serveCommand(), migrateCommand(), seedCommand(), profileCommand(), jobsCommand(), jobCommand()}
+	return []Command{serveCommand(), migrateCommand(), seedCommand(), luxCommand()}
 }
 
 // Main is an app's main: it runs the command named by the first argument (help when none) on

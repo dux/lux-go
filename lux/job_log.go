@@ -19,7 +19,7 @@ import (
 // jobRun marks a Ctx as a job's: c.Logf writes to the job log.
 type jobRun struct {
 	name string
-	echo io.Writer // bin/app job: the terminal
+	echo io.Writer // bin/app lux job: the terminal
 }
 
 // Logf writes one line to the job log under the name of the job c runs (see Job); outside a job

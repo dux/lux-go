@@ -93,12 +93,18 @@ func parseArgs(cmd Command, path string, raw []string) (a Args, help bool, err e
 	return a, false, nil
 }
 
-// usageLine is how a command is run: "bin/app profile [METHOD] PATH [--as EMAIL] [--json]".
+// usageLine is how a command is run: "bin/app lux profile [METHOD] PATH [--as EMAIL] [--json]".
 func usageLine(cmd Command, path string) string {
-	parts := []string{"bin/app", path}
+	line := "bin/app " + path
 	if cmd.Sub != nil {
-		parts = append(parts, "<command>")
+		line += " <command>"
 	}
+	return strings.TrimSpace(line + " " + usageTail(cmd))
+}
+
+// usageTail is the arguments and options of a command as help shows them.
+func usageTail(cmd Command) string {
+	var parts []string
 	if cmd.Args != "" {
 		parts = append(parts, cmd.Args)
 	}

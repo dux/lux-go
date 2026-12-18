@@ -204,6 +204,12 @@ func (a *App) resolveUser(c *Ctx) bool {
 		return true
 	}
 	r := c.R
+	if u, ok := r.Context().Value(cliUserKey{}).(Model); ok {
+		// an in-process request of bin/app lux render or profile, never one from the network
+		c.SetUser(u)
+		c.devUser = true
+		return true
+	}
 	who, isBearer := c.Bearer()
 	if ip, _ := c.edge(); a.Config.Dev() && ip.IsLoopback() {
 		if isBearer {
@@ -268,7 +274,8 @@ func (c *Ctx) Bearer() (token string, ok bool) {
 }
 
 // Impersonated: the request's user is the dev impersonation, a loopback Bearer naming the user
-// outside production, so the app has no token of its own to check.
+// outside production, or the --as user of an in-process bin/app lux render or profile, so the app
+// has no token of its own to check.
 func (c *Ctx) Impersonated() bool { return c.devUser }
 
 func (a *App) lookupUser(ctx context.Context, who string) (Model, error) {
