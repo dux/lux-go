@@ -3,13 +3,11 @@ package lux
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -560,4 +558,3 @@ func runProfile(ctx context.Context, a *App, args Args, out io.Writer) error {
 	_, err = io.WriteString(out, report.text(false))
 	return err
 }
-
