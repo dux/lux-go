@@ -11,5 +11,7 @@
 * `./README.md` is the only reference: read it before changing behavior, and update its section in the same change.
 * `./example` is the demo app; a feature the example uses gets a row in the README table "Where each feature is used".
 * Tests: `bin/test` (creates the test database if missing, then `go vet` and `go test`; local Postgres, `LUX_TEST_DB`, a schema per test through `./lux/luxtest`, the harness apps use too, with `luxtest.CheckLocales` for their `config/locales`); models used by tests live in `./lux/helpers_test.go` and the test file that needs them.
-* No Makefile: this library's tasks are scripts in `./bin` (`bin/help` lists them). An app has one entry point, `bin/app`: its commands in `app/code/cmd_<name>.go`, its scripts in `bin/app.d/`, all listed by `bin/app help` (README "Commands", "Scripts").
-* Consumers build against this checkout through a go.mod `replace` (e.g. `~/dev/web/authcog.com-go`): run their tests after changing exported behavior.
+* No Makefile: this library's tasks are scripts in `./bin` (`bin/help` lists them).
+* Every app (`~/dev/lux-go/*`) follows README "Commands" and "Scripts": one entry point, `bin/app`, the README's script byte for byte in every app; Go commands in `app/code/cmd_<name>.go`, one per file; every other task a script in `bin/app.d/` (build, test, release, deploy, prod-*), all listed by `bin/app help`; only helpers nobody runs stay in `bin/`; no Makefile or Hammerfile.
+  A change to `bin/app` or the script rules goes into the README and into every app in the same change.
+* Consumers build against this checkout through a go.mod `replace` (the apps in `~/dev/lux-go/`): run their tests after changing exported behavior.

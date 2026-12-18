@@ -112,14 +112,18 @@ app.OnServe(startSyncLoop)      // after migrating, before listening; ctx ends a
 ### Scripts
 
 Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server: every task is `bin/app <command>`, and `bin/app help` lists them all.
-A task that runs before or outside the app (the build, the tests) is a script in `./bin/app.d`, with a one-line `# description` as its second line and optional `# usage: bin/app <name> ...` lines below: `bin/app build` runs `bin/app.d/build`.
+A task that runs before or outside the app is a script in `./bin/app.d`: the build and the tests, and the operator tasks too (`release` packs what `dboss deploy sync` ships, `deploy`, `prod-backup`, `prod-restore`, `prod-fetch`).
+A script has a one-line `# description` as its second line and optional `# usage: bin/app <name> ...` lines below: `bin/app build` runs `bin/app.d/build`.
 `bin/app` runs the script itself, before Go starts, so the build works before the binary exists; `bin/app help` lists the scripts after the commands.
 `bin/app <script> --help` (or `-h`) prints the description and usage lines and never runs the script.
-Files the app calls but people do not run (a bun helper, the asset watcher dboss starts) stay in `./bin`, outside `bin/app.d`.
-A script runs from the app root, `cd "$(dirname "$0")/../.."` when started directly.
+A script and a command may not share a name.
+Files the app calls but people do not run stay in `./bin`, outside `bin/app.d`: a bun helper, the asset watcher or dev server dboss starts, the settings several scripts source (`bin/prod.sh`: the box, its database and backups).
+A script runs from the app root, `cd "$(dirname "$0")/../.."` when started directly, and checks its own arguments (exit 2 with its usage line on a wrong call).
 
-The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`.
-In a checkout `bin/app` defaults to development, drops an exported `DB_URL` (another app's would override `config/config.yaml`), and builds the app to `./tmp/bin/app` before it runs it, not `go run`, which exits 1 for any failure and prints its own `exit status`:
+The build goes to `./bin/compiled/app` (git-ignored).
+Every app commits the same `bin/app`, byte for byte: copy it from here, never edit it in an app.
+It runs the built binary in production (`LUX_ENV=production`, which dboss sets) and in a release shipped without `go.mod`, so it serves both a box that builds from a git checkout and one that gets a packed release.
+In a checkout it defaults to development, drops an exported `DB_URL` (another app's would override `config/config.yaml`), and builds the app to `./tmp/bin/app` before it runs it, not `go run`, which exits 1 for any failure and prints its own `exit status`:
 
 ```sh
 #!/bin/sh
@@ -136,18 +140,20 @@ case "$1" in
 	exec "bin/app.d/$cmd" "$@"
 fi ;;
 esac
-if [ -f go.mod ]; then
-	unset DB_URL # one exported for another app would override config/config.yaml
-	export LUX_ENV="${LUX_ENV:-development}"
-	mkdir -p tmp/bin
-	go build -o "tmp/bin/app.$$" . || exit
-	mv -f "tmp/bin/app.$$" tmp/bin/app # a rename: a running copy keeps its file
-	exec tmp/bin/app "$@"
+# the binary bin/app build made: in production, and in a release (no go.mod)
+if [ "$LUX_ENV" = production ] || [ ! -f go.mod ]; then
+	exec ./bin/compiled/app "$@"
 fi
-exec ./bin/compiled/app "$@"
+# a checkout: development by default, built to tmp/bin/app (not go run, which turns every exit code into 1)
+unset DB_URL # one exported for another app would override config/config.yaml
+export LUX_ENV="${LUX_ENV:-development}"
+mkdir -p tmp/bin
+go build -o "tmp/bin/app.$$" . || exit
+mv -f "tmp/bin/app.$$" tmp/bin/app # a rename: a running copy keeps its file
+exec tmp/bin/app "$@"
 ```
 
-An app has no Makefile and no other entry point.
+An app has no Makefile, Hammerfile or other task runner, and no other entry point; `package.json` scripts are the asset build `bin/app.d/build` calls.
 
 ## Config
 
