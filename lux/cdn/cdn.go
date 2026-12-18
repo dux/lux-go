@@ -50,6 +50,8 @@ type Store struct {
 	// Resizer is the image proxy Resized falls back to, called as
 	// <Resizer>/w<width>?<url without https://>; "" = none.
 	Resizer string
+
+	endpoint string // test override of the R2 endpoint
 }
 
 var (
@@ -94,11 +96,9 @@ var objectKey = regexp.MustCompile(`^[a-z0-9_-][a-z0-9._-]*(?:/[a-z0-9_-][a-z0-9
 // its public URL: on R2 when the keys are configured, else the host-relative /uploads/<key>.
 // Unlike Put it does not look at the content: the caller names the key and the content type.
 func (s Store) PutObject(ctx context.Context, key, contentType string, data []byte) (string, error) {
-	if !objectKey.MatchString(key) || strings.Contains(key, "..") {
-		return "", fmt.Errorf("cdn: bad object key %q", key)
-	}
-	if s.Dev {
-		key = "dev/" + key
+	key, err := s.storeKey(key)
+	if err != nil {
+		return "", err
 	}
 	if !s.r2() {
 		return s.storeLocal(key, data)
@@ -200,11 +200,18 @@ func (s Store) Resized(u string, width int) string {
 
 func (s Store) r2() bool { return s.R2.Key != "" && s.R2.Secret != "" }
 
-func (s Store) storeLocal(key string, data []byte) (string, error) {
+func (s Store) localFile(key string) (string, error) {
 	if s.Dir == "" {
 		return "", errors.New("cdn: no R2 credentials and no static dir for local uploads")
 	}
-	file := filepath.Join(s.Dir, LocalDir, filepath.FromSlash(key))
+	return filepath.Join(s.Dir, LocalDir, filepath.FromSlash(key)), nil
+}
+
+func (s Store) storeLocal(key string, data []byte) (string, error) {
+	file, err := s.localFile(key)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return "", err
 	}
@@ -214,46 +221,253 @@ func (s Store) storeLocal(key string, data []byte) (string, error) {
 	return "/" + LocalDir + "/" + key, nil
 }
 
-// put is an S3 PUT signed with AWS Signature V4 (region auto).
-func (s Store) put(ctx context.Context, key, contentType string, body []byte) error {
-	r2 := s.R2
-	host := r2.Account + ".r2.cloudflarestorage.com"
-	path := "/" + r2.Bucket + "/" + key
-	now := time.Now().UTC()
-	date, amzDate := now.Format("20060102"), now.Format("20060102T150405Z")
-	bodySHA := sha256Hex(body)
-	signed := "content-type;host;x-amz-content-sha256;x-amz-date"
-	canonical := strings.Join([]string{
-		http.MethodPut, path, "",
-		"content-type:" + contentType, "host:" + host, "x-amz-content-sha256:" + bodySHA, "x-amz-date:" + amzDate, "",
-		signed, bodySHA,
-	}, "\n")
-	scope := date + "/auto/s3/aws4_request"
-	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
-	k := hmacSHA256([]byte("AWS4"+r2.Secret), date)
+// base is the R2 endpoint, https://<account>.r2.cloudflarestorage.com (endpoint overrides it).
+func (s Store) base() string {
+	if s.endpoint != "" {
+		return s.endpoint
+	}
+	return "https://" + s.R2.Account + ".r2.cloudflarestorage.com"
+}
+
+// signKey is the SigV4 signing key for date (YYYYMMDD), region auto, service s3.
+func (s Store) signKey(date string) []byte {
+	k := hmacSHA256([]byte("AWS4"+s.R2.Secret), date)
 	for _, part := range []string{"auto", "s3", "aws4_request"} {
 		k = hmacSHA256(k, part)
 	}
-	signature := hex.EncodeToString(hmacSHA256(k, toSign))
+	return k
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://"+host+path, bytes.NewReader(body))
+// request is an S3 call signed with AWS Signature V4 (region auto) in the Authorization header.
+// The caller closes the body; contentType is signed only when given.
+func (s Store) request(ctx context.Context, method, key, contentType string, body []byte) (*http.Response, error) {
+	base := s.base()
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	path := "/" + s.R2.Bucket + "/" + key
+	now := time.Now().UTC()
+	date, amzDate := now.Format("20060102"), now.Format("20060102T150405Z")
+	bodySHA := sha256Hex(body)
+	var canonHeaders, signed string
+	if contentType != "" {
+		canonHeaders, signed = "content-type:"+contentType+"\n", "content-type;"
+	}
+	canonHeaders += "host:" + u.Host + "\nx-amz-content-sha256:" + bodySHA + "\nx-amz-date:" + amzDate + "\n"
+	signed += "host;x-amz-content-sha256;x-amz-date"
+	canonical := strings.Join([]string{method, path, "", canonHeaders, signed, bodySHA}, "\n")
+	scope := date + "/auto/s3/aws4_request"
+	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
+	signature := hex.EncodeToString(hmacSHA256(s.signKey(date), toSign))
+
+	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("X-Amz-Date", amzDate)
+	req.Header.Set("X-Amz-Content-Sha256", bodySHA)
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", s.R2.Key, scope, signed, signature))
+	res, err := r2Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cdn: r2 %s: %w", strings.ToLower(method), err)
+	}
+	return res, nil
+}
+
+func failure(op, key string, res *http.Response) error {
+	msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+	return fmt.Errorf("cdn: r2 %s %s: %d %s", op, key, res.StatusCode, strings.TrimSpace(string(msg)))
+}
+
+func (s Store) put(ctx context.Context, key, contentType string, body []byte) error {
+	res, err := s.request(ctx, http.MethodPut, key, contentType, body)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("X-Amz-Date", amzDate)
-	req.Header.Set("X-Amz-Content-Sha256", bodySHA)
-	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", r2.Key, scope, signed, signature))
-	res, err := r2Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("cdn: r2 put: %w", err)
-	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("cdn: r2 put %s: %d %s", key, res.StatusCode, strings.TrimSpace(string(msg)))
+		return failure("put", key, res)
 	}
 	return nil
+}
+
+// storeKey validates a caller key like PutObject does and adds the dev/ prefix.
+func (s Store) storeKey(key string) (string, error) {
+	if !objectKey.MatchString(key) || strings.Contains(key, "..") {
+		return "", fmt.Errorf("cdn: bad object key %q", key)
+	}
+	if s.Dev {
+		key = "dev/" + key
+	}
+	return key, nil
+}
+
+// PresignPut is a URL a client can PUT one object to directly (query-string SigV4, no bytes
+// through the app), for a key PutObject accepts (<dev/> is prepended in development). The
+// client must send the same Content-Type (signed when non-empty) and the bucket needs a CORS
+// rule allowing PUT from the app origin. The caller picks the key, never derive it from user
+// input. R2 keys are required; local storage has no equivalent.
+func (s Store) PresignPut(key, contentType string, expires time.Duration) (string, error) {
+	if !s.r2() {
+		return "", errors.New("cdn: presign needs R2 credentials")
+	}
+	secs := int64(expires / time.Second)
+	if secs < 1 || secs > 7*24*3600 {
+		return "", fmt.Errorf("cdn: presign expiry %v out of range", expires)
+	}
+	key, err := s.storeKey(key)
+	if err != nil {
+		return "", err
+	}
+	base := s.base()
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	date, amzDate := now.Format("20060102"), now.Format("20060102T150405Z")
+	scope := date + "/auto/s3/aws4_request"
+	canonHeaders, signed := "host:"+u.Host+"\n", "host"
+	if contentType != "" {
+		canonHeaders, signed = "content-type:"+contentType+"\n"+canonHeaders, "content-type;host"
+	}
+	// Encode sorts by name and escapes the "/" of the credential, as the canonical request demands
+	q := url.Values{
+		"X-Amz-Algorithm":     {"AWS4-HMAC-SHA256"},
+		"X-Amz-Credential":    {s.R2.Key + "/" + scope},
+		"X-Amz-Date":          {amzDate},
+		"X-Amz-Expires":       {strconv.FormatInt(secs, 10)},
+		"X-Amz-SignedHeaders": {signed},
+	}.Encode()
+	path := "/" + s.R2.Bucket + "/" + key
+	canonical := strings.Join([]string{http.MethodPut, path, q, canonHeaders, signed, "UNSIGNED-PAYLOAD"}, "\n")
+	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
+	return base + path + "?" + q + "&X-Amz-Signature=" + hex.EncodeToString(hmacSHA256(s.signKey(date), toSign)), nil
+}
+
+// Delete removes the object stored under key (as given to PutObject); a missing object is not
+// an error. Locally it removes the file.
+func (s Store) Delete(ctx context.Context, key string) error {
+	key, err := s.storeKey(key)
+	if err != nil {
+		return err
+	}
+	if !s.r2() {
+		file, err := s.localFile(key)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	res, err := s.request(ctx, http.MethodDelete, key, "", nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 && res.StatusCode != http.StatusNotFound {
+		return failure("delete", key, res)
+	}
+	return nil
+}
+
+// Head reports whether an object exists under key (as given to PutObject).
+func (s Store) Head(ctx context.Context, key string) (bool, error) {
+	key, err := s.storeKey(key)
+	if err != nil {
+		return false, err
+	}
+	if !s.r2() {
+		file, err := s.localFile(key)
+		if err != nil {
+			return false, err
+		}
+		info, err := os.Stat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil && info.Mode().IsRegular(), err
+	}
+	res, err := s.request(ctx, http.MethodHead, key, "", nil)
+	if err != nil {
+		return false, err
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode/100 == 2:
+		return true, nil
+	case res.StatusCode == http.StatusNotFound:
+		return false, nil
+	}
+	return false, failure("head", key, res)
+}
+
+// ErrNotFound is what Get answers for a missing object.
+var ErrNotFound = errors.New("cdn: object not found")
+
+// Get reads the object stored under key (as given to PutObject), signed, so a prefix that is
+// not publicly readable works; locally it reads the file. A missing object is ErrNotFound.
+func (s Store) Get(ctx context.Context, key string) ([]byte, error) {
+	key, err := s.storeKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if !s.r2() {
+		file, err := s.localFile(key)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return data, err
+	}
+	res, err := s.request(ctx, http.MethodGet, key, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode/100 == 2:
+		return io.ReadAll(res.Body)
+	case res.StatusCode == http.StatusNotFound:
+		return nil, ErrNotFound
+	}
+	return nil, failure("get", key, res)
+}
+
+// KeyFor is the key, as PutObject takes it, of a URL this store produced: its R2 public URL or
+// its local /uploads/ path. Any other URL is false.
+func (s Store) KeyFor(u string) (string, bool) {
+	var key string
+	if pub := strings.TrimRight(s.R2.PublicURL, "/"); s.r2() && pub != "" {
+		if !strings.HasPrefix(u, pub+"/") {
+			return "", false
+		}
+		key = u[len(pub)+1:]
+	} else {
+		if !strings.HasPrefix(u, "/"+LocalDir+"/") {
+			return "", false
+		}
+		key = u[len(LocalDir)+2:]
+	}
+	if s.Dev {
+		var ok bool
+		if key, ok = strings.CutPrefix(key, "dev/"); !ok {
+			return "", false
+		}
+	}
+	if !objectKey.MatchString(key) || strings.Contains(key, "..") {
+		return "", false
+	}
+	return key, true
 }
 
 func sha256Hex(b []byte) string {
