@@ -199,6 +199,7 @@ func TestRunCommandForTests(t *testing.T) {
 // A subcommand runs on the booted app with its parsed arguments.
 func TestRunSubcommand(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("LUX_ENV", "test")
 	var got Args
 	cmds := []Command{{Name: "rule", Sub: []Command{{Name: "run", Args: "<id>", Opts: []Opt{{Name: "field", Value: "REF"}},
 		Run: func(_ context.Context, _ *App, a Args) error { got = a; return nil }}}}}

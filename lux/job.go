@@ -258,7 +258,8 @@ func (a *App) jobOpts(name string, opts any) (*job, []byte, error) {
 // table there (varchar text, timestamps without time zone written as UTC) and gets it upgraded
 // to this shape once: a parameter compared with a varchar column and used as text elsewhere in
 // one query is refused (42P08). The response stays nullable, as lux-fw writes it (a blank value
-// is NULL there), so a lux-fw rollback on the same database runs its db:am without a change.
+// is NULL there), and the run_at index keeps lux-fw's name, so a lux-fw rollback on the same
+// database runs its db:am without a change.
 func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS lux_jobs (
@@ -285,7 +286,16 @@ func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 					ALTER COLUMN created_at SET DEFAULT now(),
 					ALTER COLUMN updated_at TYPE timestamptz USING updated_at AT TIME ZONE 'UTC',
 					ALTER COLUMN updated_at SET DEFAULT now();
-				DROP INDEX IF EXISTS lux_jobs_run_at_index;
+			END IF;
+		END $$`,
+		// lux-go once named the run_at index lux_jobs_run_at_idx
+		`DO $$ BEGIN
+			IF to_regclass('lux_jobs_run_at_idx') IS NOT NULL THEN
+				IF to_regclass('lux_jobs_run_at_index') IS NULL THEN
+					ALTER INDEX lux_jobs_run_at_idx RENAME TO lux_jobs_run_at_index;
+				ELSE
+					DROP INDEX lux_jobs_run_at_idx;
+				END IF;
 			END IF;
 		END $$`,
 		// tables made before the response was nullable
@@ -295,7 +305,7 @@ func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 				ALTER TABLE lux_jobs ALTER COLUMN response DROP NOT NULL, ALTER COLUMN response DROP DEFAULT;
 			END IF;
 		END $$`,
-		`CREATE INDEX IF NOT EXISTS lux_jobs_run_at_idx ON lux_jobs (run_at)`,
+		`CREATE INDEX IF NOT EXISTS lux_jobs_run_at_index ON lux_jobs (run_at)`,
 		`CREATE INDEX IF NOT EXISTS lux_jobs_name_idx ON lux_jobs (name)`,
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {

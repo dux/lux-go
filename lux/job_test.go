@@ -159,6 +159,25 @@ func TestJobUpgradesLuxFwTable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var runAtIndexes []string
+	rows, err := app.pool.Query(ctx, `SELECT indexname FROM pg_indexes
+		WHERE schemaname = current_schema() AND tablename = 'lux_jobs' AND indexdef LIKE '%(run_at)' ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		runAtIndexes = append(runAtIndexes, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(runAtIndexes) != 1 || runAtIndexes[0] != "lux_jobs_run_at_index" {
+		t.Errorf("run_at indexes = %v, want lux-fw's lux_jobs_run_at_index alone", runAtIndexes)
+	}
 	old := jobRecs(t, app, "gone")
 	if len(old) != 1 || !old[0].RunAt.Equal(time.Date(2030, 1, 2, 10, 0, 0, 0, time.UTC)) || old[0].Response != "" {
 		t.Fatalf("upgraded row = %+v, want run_at 2030-01-02 10:00 UTC and an empty response", old)
