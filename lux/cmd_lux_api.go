@@ -24,12 +24,8 @@ func luxAPICommand() Command {
 // POST /api/<action> (APIBefore hooks, policies, params), as the --as user or a guest.
 func runAPI(ctx context.Context, a *App, args Args, out io.Writer) error {
 	a.Handler() // registers the auth actions
-	switch len(args.Pos()) {
-	case 0:
+	if len(args.Pos()) == 0 {
 		return a.printActions(out)
-	case 1, 2:
-	default:
-		return args.Usage()
 	}
 	name := args.Arg(0)
 	if _, ok := a.actions[name]; !ok {

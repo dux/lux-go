@@ -83,9 +83,6 @@ func syncCommand() lux.Command {
 			{Name: "dry", Summary: "writes nothing"},
 		},
 		Run: func(ctx context.Context, app *lux.App, a lux.Args) error {
-			if len(a.Pos()) > 1 {
-				return a.Usage() // usage: bin/app sync [station] [--since DATE] [--dry]
-			}
 			return pull(ctx, app, a.Arg(0), a.String("since"), a.Bool("dry"))
 		}}
 }
@@ -95,10 +92,14 @@ func syncCommand() lux.Command {
   `a.String` gives a value or its `Default`, `a.Bool` a flag, `a.Pos` and `a.Arg(i)` the positional arguments.
   A `Required` value option (no `Default`) must be given: help shows it without brackets, and the command fails with its usage line without it.
 * A group has `Sub` instead of `Run`: `bin/app rule lint 12` runs its `lint` subcommand, `bin/app rule` lists the subcommands. Subcommands nest.
-* Lux parses and checks the arguments before the app boots: an unknown option, a flag given a value or a missing value fails with the usage line, and `bin/app <command> --help` (or `-h`) prints the usage, summary and options without a database.
-  `Args` only documents the positional arguments; `Run` checks their count and returns `a.Usage()`.
+* `Args` declares the positional arguments, and lux checks their count: `<id>` or a bare word (`PATH`) is required, `[id]` optional, a trailing `...` repeats the last one (`<file>...`, `[args...]`).
+* Lux parses and checks the arguments before the app boots: an unknown option, an option given twice, a flag given a value, a missing value or required option, too few or too many positional arguments fail with the usage line.
+  `bin/app <command> --help` (or `-h`, or `bin/app help <command>`) prints the usage, summary and options without a database.
+* A wrong invocation, and a `Run` returning `a.Usage()`, prints the error and the usage line and exits 2; any other error prints `error: ...` and exits 1.
+* `bin/app help` keeps to one line per command: its positional arguments, its required options and `[options]` for the others.
 * `Run` gets a context that ends on SIGINT/SIGTERM.
   A name may be defined once (built-ins and scripts included), so an app cannot replace one.
+* In a test, `lux.RunCommand(ctx, app, syncCommand(), "north", "--dry")` parses and runs a command (a group walks to its subcommand) as `bin/app` does once booted; `lux.ParseArgs(cmd, args...)` only parses, for a `Run` written to take an `io.Writer`.
 
 Add the steps where the app registers its models, so a test app built the same way gets them too:
 
@@ -111,13 +112,14 @@ app.OnServe(startSyncLoop)      // after migrating, before listening; ctx ends a
 ### Scripts
 
 Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server: every task is `bin/app <command>`, and `bin/app help` lists them all.
-A task that runs before or outside the app (the build, the tests) is a script in `./bin/app.d`, with a one-line `# description` as its second line: `bin/app build` runs `bin/app.d/build`.
+A task that runs before or outside the app (the build, the tests) is a script in `./bin/app.d`, with a one-line `# description` as its second line and optional `# usage: bin/app <name> ...` lines below: `bin/app build` runs `bin/app.d/build`.
 `bin/app` runs the script itself, before Go starts, so the build works before the binary exists; `bin/app help` lists the scripts after the commands.
+`bin/app <script> --help` (or `-h`) prints the description and usage lines and never runs the script.
 Files the app calls but people do not run (a bun helper, the asset watcher dboss starts) stay in `./bin`, outside `bin/app.d`.
 A script runs from the app root, `cd "$(dirname "$0")/../.."` when started directly.
 
 The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`.
-In a checkout `bin/app` defaults to development and drops an exported `DB_URL` (another app's would override `config/config.yaml`):
+In a checkout `bin/app` defaults to development, drops an exported `DB_URL` (another app's would override `config/config.yaml`), and builds the app to `./tmp/bin/app` before it runs it, not `go run`, which exits 1 for any failure and prints its own `exit status`:
 
 ```sh
 #!/bin/sh
@@ -128,13 +130,19 @@ case "$1" in
 ?*) if [ -f "bin/app.d/$1" ]; then
 	cmd=$1
 	shift
+	case "$1" in
+	-h | --help) exec sed -n -e '2s/^# *//p' -e '3,20s/^# *[Uu]sage: */usage: /p' "bin/app.d/$cmd" ;;
+	esac
 	exec "bin/app.d/$cmd" "$@"
 fi ;;
 esac
 if [ -f go.mod ]; then
 	unset DB_URL # one exported for another app would override config/config.yaml
 	export LUX_ENV="${LUX_ENV:-development}"
-	exec go run . "$@"
+	mkdir -p tmp/bin
+	go build -o "tmp/bin/app.$$" . || exit
+	mv -f "tmp/bin/app.$$" tmp/bin/app # a rename: a running copy keeps its file
+	exec tmp/bin/app "$@"
 fi
 exec ./bin/compiled/app "$@"
 ```

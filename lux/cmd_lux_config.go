@@ -20,9 +20,6 @@ func luxConfigCommand() Command {
 // printConfig writes the whole config struct LoadConfig filled (the app's, lux.Config inline), with
 // the env overrides applied and every secret, password, token or key, and URL password, masked.
 func (a *App) printConfig(out io.Writer, args Args) error {
-	if len(args.Pos()) > 1 {
-		return args.Usage()
-	}
 	var target any = a.Config
 	if a.Config.full != nil {
 		target = a.Config.full

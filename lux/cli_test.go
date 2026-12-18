@@ -2,6 +2,7 @@ package lux
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -62,7 +63,7 @@ func writeScripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mode := range map[string]os.FileMode{"build": 0o755, "test": 0o755, "README": 0o644} {
-		body := "#!/bin/sh\n# " + name + " the app\nexit 0\n"
+		body := "#!/bin/sh\n# " + name + " the app\n# usage: bin/app " + name + " [go test args]\nexit 0\n"
 		if err := os.WriteFile(filepath.Join(scriptDir, name), []byte(body), mode); err != nil {
 			t.Fatal(err)
 		}
@@ -77,8 +78,8 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 	if err := runCommand("help", nil, boot, testCommands, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"  bin/app serve", "  bin/app seed", "  bin/app lux ", "\n    job <name> [json opts]", "\n    render [METHOD] PATH",
-		"  bin/app sync [station] [--since DATE] [--dry]", "pulls the readings once",
+	for _, want := range []string{"  bin/app serve", "  bin/app seed", "  bin/app lux ", "\n    job <name> [json opts]", "\n    render [METHOD] PATH [JSON body] [options]",
+		"  bin/app sync [station] [options]  ", "pulls the readings once",
 		"  bin/app rule ", "\n    lint [id]", "\n    run <id> --field REF ", "bin/app help",
 		"scripts (bin/app.d):", "bin/app build", "build the app", "bin/app test"} {
 		if !strings.Contains(out.String(), want) {
@@ -110,6 +111,17 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 	if err := runCommand("lux", []string{"profile", "--help"}, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app lux profile [METHOD] PATH [JSON body] [--as EMAIL]") {
 		t.Errorf("lux profile --help: %v\n%s", err, out.String())
 	}
+	// bin/app help <command> is <command> --help, a script's included
+	out.Reset()
+	if err := runCommand("help", []string{"rule", "run"}, boot, testCommands, &out); err != nil || !strings.HasPrefix(out.String(), "usage: bin/app rule run <id> --field REF") {
+		t.Errorf("help rule run: %v\n%s", err, out.String())
+	}
+	for _, args := range [][]string{{"help", "build"}, {"build", "--help"}} {
+		out.Reset()
+		if err := runCommand(args[0], args[1:], boot, testCommands, &out); err != nil || out.String() != "build the app\nusage: bin/app build [go test args]\n" {
+			t.Errorf("%v: %v\n%q", args, err, out.String())
+		}
+	}
 
 	for _, c := range []struct {
 		name string
@@ -121,6 +133,10 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 		{"rule", []string{"lnt"}, testCommands, `unknown command "rule lnt"`},
 		{"sync", []string{"--sicne", "x"}, testCommands, "unknown option --sicne"},
 		{"rule", []string{"run", "7"}, testCommands, "--field is required\nusage: bin/app rule run <id> --field REF"},
+		{"rule", []string{"run", "--field", "f"}, testCommands, "too few arguments\nusage: bin/app rule run"},
+		{"sync", []string{"a", "b"}, testCommands, "too many arguments: b\nusage: bin/app sync"},
+		{"sync", []string{"--dry", "--dry"}, testCommands, "--dry is given twice"},
+		{"help", nil, []Command{{Name: "x", Run: noRun, Args: "<a>... <b>"}}, `Args "<a>... <b>": only the last argument may repeat`},
 		{"help", nil, []Command{{Name: "x", Run: noRun, Opts: []Opt{{Name: "dry", Required: true}}}}, "--dry is required, so it needs a Value"},
 		{"help", nil, []Command{{Name: "x", Run: noRun, Opts: []Opt{{Name: "at", Value: "T", Default: "now", Required: true}}}}, "--at is required, so it needs a Value and no Default"},
 		{"build", nil, testCommands, "run it as bin/app build"},
@@ -134,13 +150,57 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 			t.Errorf("%s %v: %v, want %q", c.name, c.args, err, c.want)
 		}
 	}
+	// a wrong invocation is a usage error (bin/app exits 2), a broken definition is not
+	var usage *usageError
+	if err := runCommand("rule", []string{"run", "7"}, boot, testCommands, &out); !errors.As(err, &usage) {
+		t.Errorf("missing --field is not a usage error: %v", err)
+	}
+	if err := runCommand("help", nil, boot, []Command{{Name: "half"}}, &out); errors.As(err, &usage) {
+		t.Errorf("a broken definition is a usage error: %v", err)
+	}
+}
+
+func TestParseArgSpec(t *testing.T) {
+	for spec, want := range map[string]argSpec{
+		"": {0, 0}, "<id>": {1, 1}, "[id]": {0, 1}, "PATH": {1, 1}, "[METHOD] PATH [JSON body]": {1, 3},
+		"<name> [json opts]": {1, 2}, "<seed.json>...": {1, -1}, "[psql args...]": {0, -1},
+	} {
+		if got, err := parseArgSpec(spec); err != nil || got != want {
+			t.Errorf("%q = %+v %v, want %+v", spec, got, err, want)
+		}
+	}
+	for _, bad := range []string{"[id", "<id", "<a>... <b>"} {
+		if _, err := parseArgSpec(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// RunCommand and ParseArgs run and parse a command as bin/app does, for an app's tests.
+func TestRunCommandForTests(t *testing.T) {
+	var got Args
+	rule := Command{Name: "rule", Sub: []Command{{Name: "run", Args: "<id>", Opts: []Opt{{Name: "field", Value: "REF", Required: true}},
+		Run: func(_ context.Context, _ *App, a Args) error { got = a; return nil }}}}
+	if err := RunCommand(context.Background(), nil, rule, "run", "7", "--field", "f"); err != nil || got.Arg(0) != "7" || got.String("field") != "f" {
+		t.Errorf("RunCommand: %v %+v", err, got)
+	}
+	var usage *usageError
+	if err := RunCommand(context.Background(), nil, rule, "run", "7"); !errors.As(err, &usage) {
+		t.Errorf("RunCommand without --field: %v", err)
+	}
+	if a, err := ParseArgs(rule.Sub[0], "7", "--field=f"); err != nil || a.String("field") != "f" {
+		t.Errorf("ParseArgs: %v %+v", err, a)
+	}
+	if _, err := ParseArgs(rule.Sub[0], "7", "8", "--field=f"); err == nil {
+		t.Error("ParseArgs accepted an extra argument")
+	}
 }
 
 // A subcommand runs on the booted app with its parsed arguments.
 func TestRunSubcommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var got Args
-	cmds := []Command{{Name: "rule", Sub: []Command{{Name: "run", Opts: []Opt{{Name: "field", Value: "REF"}},
+	cmds := []Command{{Name: "rule", Sub: []Command{{Name: "run", Args: "<id>", Opts: []Opt{{Name: "field", Value: "REF"}},
 		Run: func(_ context.Context, _ *App, a Args) error { got = a; return nil }}}}}
 	boot := func() (*App, error) { return newApp(t, nil, nil), nil }
 	if err := runCommand("rule", []string{"run", "7", "--field=f1"}, boot, cmds, io.Discard); err != nil {
@@ -153,8 +213,8 @@ func TestRunSubcommand(t *testing.T) {
 
 func TestParseArgs(t *testing.T) {
 	cmd := testCommands[0]
-	a, help, err := parseArgs(cmd, "sync", []string{"north", "--dry", "--since", "2026-01-01", "--", "--raw"})
-	if err != nil || help || a.Bool("dry") != true || a.String("since") != "2026-01-01" || !slices.Equal(a.Pos(), []string{"north", "--raw"}) {
+	a, help, err := parseArgs(cmd, "sync", []string{"--dry", "--since", "2026-01-01", "--", "--raw"})
+	if err != nil || help || a.Bool("dry") != true || a.String("since") != "2026-01-01" || !slices.Equal(a.Pos(), []string{"--raw"}) {
 		t.Errorf("parsed %+v help %v err %v", a, help, err)
 	}
 	if a, _, _ := parseArgs(cmd, "sync", nil); a.String("since") != "today" || a.Bool("dry") || a.Arg(0) != "" {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
@@ -70,19 +69,33 @@ func builtinCommands() []Command {
 }
 
 // Main is an app's main: it runs the command named by the first argument (help when none) on
-// the app boot builds, then exits 1 on an error. The commands are the built-in ones, help and
-// cmds. It loads .env first and refuses to start without LUX_ENV, because LoadConfig falls back
-// to development (dev sign-in, open trust) and a server whose .env lost it must not start so.
+// the app boot builds. A wrong invocation prints its error and usage and exits 2, any other
+// error prints and exits 1. The commands are the built-in ones, help and cmds. It loads .env
+// first and refuses to start without LUX_ENV, because LoadConfig falls back to development (dev
+// sign-in, open trust) and a server whose .env lost it must not start so.
 func Main(boot func() (*App, error), cmds ...Command) {
 	name, args := "help", os.Args[1:]
 	if len(args) > 0 {
 		name, args = args[0], args[1:]
 	}
 	if err := runCommand(name, args, boot, cmds, os.Stdout); err != nil {
-		slog.Error("lux: "+name, "err", err)
+		var usage *usageError
+		if errors.As(err, &usage) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
+
+// usageError is a wrong invocation (unknown command or option, missing argument): Main prints
+// it as is and exits 2.
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func usagef(format string, args ...any) error { return &usageError{fmt.Sprintf(format, args...)} }
 
 func runCommand(name string, args []string, boot func() (*App, error), cmds []Command, out io.Writer) error {
 	all := append(builtinCommands(), cmds...)
@@ -93,25 +106,24 @@ func runCommand(name string, args []string, boot func() (*App, error), cmds []Co
 	if err := checkCommands(all, scripts); err != nil {
 		return err
 	}
-	if name == "help" || name == "-h" || name == "--help" {
+	if name == "-h" || name == "--help" || name == "help" && len(args) == 0 {
 		return printHelp(out, all, scripts)
 	}
-	if slices.ContainsFunc(scripts, func(s Command) bool { return s.Name == name }) {
-		return fmt.Errorf("%s is the script %s/%s, run it as bin/app %s", name, scriptDir, name, name)
+	if name == "help" { // bin/app help <command> is bin/app <command> --help
+		name, args = args[0], append(args[1:], "--help")
 	}
-	cmd, path, rest, err := findCommand(all, name, args)
-	if err != nil {
+	if i := slices.IndexFunc(scripts, func(s Command) bool { return s.Name == name }); i >= 0 {
+		if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+			return printScriptHelp(out, scripts[i])
+		}
+		return usagef("%s is the script %s/%s, run it as bin/app %s", name, scriptDir, name, name)
+	}
+	cmd, path, parsed, help, err := prepareCommand(all, name, args)
+	if err != nil || help {
+		if help {
+			return printCommandHelp(out, cmd, path)
+		}
 		return err
-	}
-	if cmd.Sub != nil {
-		return printCommandHelp(out, cmd, path)
-	}
-	parsed, help, err := parseArgs(cmd, path, rest)
-	if err != nil {
-		return err
-	}
-	if help {
-		return printCommandHelp(out, cmd, path)
 	}
 	if err := LoadDotEnv(); err != nil {
 		return err
@@ -132,13 +144,53 @@ func runCommand(name string, args []string, boot func() (*App, error), cmds []Co
 	return cmd.Run(ctx, app, parsed)
 }
 
+// prepareCommand resolves name and args to a command and parses its arguments; help is true for
+// a --help and for a group given no subcommand, whose help is the answer.
+func prepareCommand(cmds []Command, name string, args []string) (cmd Command, path string, parsed Args, help bool, err error) {
+	cmd, path, rest, err := findCommand(cmds, name, args)
+	if err != nil {
+		return cmd, path, parsed, false, err
+	}
+	if cmd.Sub != nil {
+		return cmd, path, parsed, true, nil
+	}
+	parsed, help, err = parseArgs(cmd, path, rest)
+	return cmd, path, parsed, help, err
+}
+
+// ParseArgs parses args for cmd as bin/app does (options, their checks, the positional count),
+// for a test of a command's Run; --help is an error here.
+func ParseArgs(cmd Command, args ...string) (Args, error) {
+	a, help, err := parseArgs(cmd, cmd.Name, args)
+	if err == nil && help {
+		err = errors.New("--help is not a run")
+	}
+	return a, err
+}
+
+// RunCommand runs cmd on app with args as bin/app does once the app is booted, a group walking
+// to its subcommand: for a test of an app's command.
+func RunCommand(ctx context.Context, app *App, cmd Command, args ...string) error {
+	if err := checkCommand(cmd, cmd.Name); err != nil {
+		return err
+	}
+	c, path, parsed, help, err := prepareCommand([]Command{cmd}, cmd.Name, args)
+	if err != nil {
+		return err
+	}
+	if help {
+		return &usageError{"usage: " + usageLine(c, path)}
+	}
+	return c.Run(ctx, app, parsed)
+}
+
 // findCommand walks name and the leading args down the groups to a command: the command, its
 // path ("rule lint") and the args left for it. A group without a known subcommand is returned
 // as is, for its help.
 func findCommand(cmds []Command, name string, args []string) (Command, string, []string, error) {
 	i := slices.IndexFunc(cmds, func(c Command) bool { return c.Name == name })
 	if i < 0 {
-		return Command{}, "", nil, fmt.Errorf("unknown command %q, see bin/app help", name)
+		return Command{}, "", nil, usagef("unknown command %q, see bin/app help", name)
 	}
 	cmd, path := cmds[i], name
 	for cmd.Sub != nil && len(args) > 0 {
@@ -147,7 +199,7 @@ func findCommand(cmds []Command, name string, args []string) (Command, string, [
 			if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 				break
 			}
-			return Command{}, "", nil, fmt.Errorf("unknown command %q, see bin/app %s --help", path+" "+args[0], path)
+			return Command{}, "", nil, usagef("unknown command %q, see bin/app %s --help", path+" "+args[0], path)
 		}
 		cmd, path, args = cmd.Sub[j], path+" "+args[0], args[1:]
 	}
@@ -186,6 +238,9 @@ func checkCommand(c Command, path string) error {
 			return fmt.Errorf("command %q: option --%s is required, so it needs a Value and no Default", path, o.Name)
 		}
 		seen[o.Name] = true
+	}
+	if _, err := parseArgSpec(c.Args); err != nil {
+		return fmt.Errorf("command %q: Args %q: %w", path, c.Args, err)
 	}
 	subs := map[string]bool{"help": true}
 	for _, s := range c.Sub {

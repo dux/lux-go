@@ -8,8 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
-	"text/tabwriter"
 )
 
 // scriptDir holds the app's script commands: bin/app <name> runs bin/app.d/<name> (the bin/app
@@ -35,82 +35,154 @@ func scriptCommands() ([]Command, error) {
 		if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 			continue
 		}
-		summary, err := scriptSummary(filepath.Join(scriptDir, e.Name()))
+		head, err := scriptHead(e.Name())
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Command{Name: e.Name(), Summary: summary})
+		out = append(out, Command{Name: e.Name(), Summary: head.summary})
 	}
 	return out, nil
 }
 
-// scriptSummary is the second line of a script without its comment marker.
-func scriptSummary(path string) (string, error) {
-	f, err := os.Open(path)
+// scriptUsage matches a "# usage: ..." line of a script's head.
+var scriptUsage = regexp.MustCompile(`^(?:#|//)\s*[Uu]sage:\s*(.*)$`)
+
+type scriptHeader struct {
+	summary string   // line 2 without its comment marker
+	usage   []string // the "# usage:" lines among lines 3 to 20
+}
+
+// scriptHead reads the head of bin/app.d/<name>.
+func scriptHead(name string) (scriptHeader, error) {
+	var h scriptHeader
+	f, err := os.Open(filepath.Join(scriptDir, name))
 	if err != nil {
-		return "", err
+		return h, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	for n := 1; sc.Scan(); n++ {
-		if n == 2 {
-			line := strings.TrimSpace(sc.Text())
+	for n := 1; n <= 20 && sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		switch {
+		case n == 2:
 			for _, marker := range []string{"#", "//"} {
 				line = strings.TrimSpace(strings.TrimPrefix(line, marker))
 			}
-			return line, nil
+			h.summary = line
+		case n > 2:
+			if m := scriptUsage.FindStringSubmatch(line); m != nil {
+				h.usage = append(h.usage, "usage: "+m[1])
+			}
 		}
 	}
-	return "", sc.Err()
+	return h, sc.Err()
 }
 
-// printHelp is bin/app help: every command as it is run, subcommands included, then the scripts.
+// printScriptHelp is bin/app <script> --help (and bin/app help <script>): its summary and usage
+// lines. The bin/app shell script answers the same before Go starts; this is the binary's answer.
+func printScriptHelp(out io.Writer, s Command) error {
+	h, err := scriptHead(s.Name)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, strings.Join(append([]string{h.summary}, h.usage...), "\n")+"\n")
+	return err
+}
+
+// helpRow is one line of help: a label and its summary, aligned; no summary is a heading.
+type helpRow struct{ label, summary string }
+
+// helpLabelMax is the widest label kept on the summary's line; a longer one puts its summary on
+// the next line, so one long command does not push every summary to the right.
+const helpLabelMax = 44
+
+func writeRows(out io.Writer, rows []helpRow) error {
+	width := 0
+	for _, r := range rows {
+		if r.summary != "" && len(r.label) <= helpLabelMax {
+			width = max(width, len(r.label))
+		}
+	}
+	var b strings.Builder
+	for _, r := range rows {
+		switch {
+		case r.summary == "":
+			b.WriteString(r.label + "\n")
+		case len(r.label) > width:
+			b.WriteString(r.label + "\n" + strings.Repeat(" ", width+2) + r.summary + "\n")
+		default:
+			fmt.Fprintf(&b, "%-*s  %s\n", width, r.label, r.summary)
+		}
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+// printHelp is bin/app help: every command with its arguments and required options (the rest
+// is [options], see --help), groups with their subcommands indented under them, then the scripts.
 func printHelp(out io.Writer, cmds, scripts []Command) error {
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "commands:")
+	rows := []helpRow{{label: "commands:"}}
 	for _, c := range cmds {
-		listCommand(w, c, "bin/app "+c.Name, "  ")
+		rows = appendCommand(rows, c, "bin/app "+c.Name, "  ")
 	}
-	fmt.Fprintf(w, "  bin/app help\tlists the commands (bin/app alone does too)\n")
+	rows = append(rows, helpRow{"  bin/app help [command]", "lists the commands, or shows one (bin/app alone lists them too)"})
 	if len(scripts) > 0 {
-		fmt.Fprintf(w, "scripts (%s):\n", scriptDir)
+		rows = append(rows, helpRow{label: "scripts (" + scriptDir + "):"})
 		for _, s := range scripts {
-			fmt.Fprintf(w, "  bin/app %s\t%s\n", s.Name, s.Summary)
+			rows = append(rows, helpRow{"  bin/app " + s.Name, s.Summary})
 		}
 	}
-	fmt.Fprintf(w, "bin/app <command> --help shows a command's options\n")
-	return w.Flush()
+	rows = append(rows, helpRow{label: "bin/app <command> --help shows a command's options and usage"})
+	return writeRows(out, rows)
 }
 
-// listCommand writes c as label, its arguments and its summary; a group's subcommands follow on
-// their own lines, indented under it.
-func listCommand(w io.Writer, c Command, label, indent string) {
+// appendCommand adds c as label and its brief usage; a group adds its subcommands indented.
+func appendCommand(rows []helpRow, c Command, label, indent string) []helpRow {
 	if c.Sub == nil {
-		fmt.Fprintf(w, "%s%s\t%s\n", indent, strings.TrimSpace(label+" "+usageTail(c)), c.Summary)
-		return
+		return append(rows, helpRow{indent + strings.TrimSpace(label+" "+briefTail(c)), c.Summary})
 	}
-	fmt.Fprintf(w, "%s%s\t%s\n", indent, label, c.Summary)
+	rows = append(rows, helpRow{indent + label, c.Summary})
 	for _, s := range c.Sub {
-		listCommand(w, s, s.Name, indent+"  ")
+		rows = appendCommand(rows, s, s.Name, indent+"  ")
 	}
+	return rows
+}
+
+// briefTail is the arguments and required options of a command, with [options] for the others.
+func briefTail(c Command) string {
+	parts := []string{}
+	if c.Args != "" {
+		parts = append(parts, c.Args)
+	}
+	optional := false
+	for _, o := range c.Opts {
+		if o.Required {
+			parts = append(parts, "--"+o.Name+" "+o.Value)
+		} else {
+			optional = true
+		}
+	}
+	if optional {
+		parts = append(parts, "[options]")
+	}
+	return strings.Join(parts, " ")
 }
 
 // printCommandHelp is bin/app <command> --help: its usage, summary and options, or for a group
 // its subcommands.
 func printCommandHelp(out io.Writer, c Command, path string) error {
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(w, "usage: %s\n", usageLine(c, path))
+	rows := []helpRow{{label: "usage: " + usageLine(c, path)}}
 	if c.Summary != "" {
-		fmt.Fprintln(w, c.Summary)
+		rows = append(rows, helpRow{label: c.Summary})
 	}
 	if c.Sub != nil {
-		fmt.Fprintln(w, "\ncommands:")
+		rows = append(rows, helpRow{label: "\ncommands:"})
 		for _, s := range c.Sub {
-			listCommand(w, s, s.Name, "  ")
+			rows = appendCommand(rows, s, s.Name, "  ")
 		}
 	}
 	if len(c.Opts) > 0 {
-		fmt.Fprintln(w, "\noptions:")
+		rows = append(rows, helpRow{label: "\noptions:"})
 		for _, o := range c.Opts {
 			name := "--" + o.Name
 			if o.Value != "" {
@@ -123,8 +195,8 @@ func printCommandHelp(out io.Writer, c Command, path string) error {
 			if o.Required {
 				line += " (required)"
 			}
-			fmt.Fprintf(w, "  %s\t%s\n", name, line)
+			rows = append(rows, helpRow{"  " + name, strings.TrimSpace(line)})
 		}
 	}
-	return w.Flush()
+	return writeRows(out, rows)
 }

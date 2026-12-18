@@ -9,7 +9,7 @@ import (
 )
 
 func luxDBCommand() Command {
-	return Command{Name: "db", Args: "[psql args]", Summary: "opens psql on the app's database (db.url)",
+	return Command{Name: "db", Args: "[psql args...]", Summary: "opens psql on the app's database (db.url)",
 		Opts: []Opt{{Name: "sql", Value: "QUERY", Summary: "runs one query and exits"}},
 		Run: func(_ context.Context, app *App, a Args) error {
 			dsn, err := psqlURL(app.Config.DB.URL)
