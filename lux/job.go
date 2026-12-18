@@ -307,26 +307,6 @@ func migrateJobs(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-func jobsCommand() Command {
-	return Command{Name: "jobs", Summary: "lists the background jobs with their status, last and next run",
-		Run: func(ctx context.Context, app *App, _ []string) error { return app.printJobs(ctx, os.Stdout) }}
-}
-
-func jobCommand() Command {
-	return Command{Name: "job", Summary: "runs a job now, in the foreground: bin/app job <name> [json opts]",
-		Run: func(ctx context.Context, app *App, args []string) error {
-			if len(args) == 0 || len(args) > 2 {
-				return errors.New("usage: bin/app job <name> [json opts]")
-			}
-			var opts any
-			if len(args) == 2 {
-				opts = json.RawMessage(args[1])
-			}
-			_, err := app.runJobNow(ctx, args[0], opts, os.Stdout)
-			return err
-		}}
-}
-
 // printJobs is bin/app jobs: each job with its schedule, status, last and next run.
 func (a *App) printJobs(ctx context.Context, out io.Writer) error {
 	rows, err := a.jobRows(ctx)

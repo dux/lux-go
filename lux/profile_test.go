@@ -12,6 +12,16 @@ import (
 	"github.com/dux/lux-go/lux/cache"
 )
 
+// profileArgs parses raw as the profile command does.
+func profileArgs(t *testing.T, raw ...string) Args {
+	t.Helper()
+	a, _, err := parseArgs(profileCommand(), "profile", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 // testReport decodes a --json profile: devReport embeds a pointer JSON cannot fill.
 type testReport struct {
 	devRecord
@@ -64,7 +74,7 @@ func TestProfile(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runProfile(context.Background(), app, []string{"/report", "--as", "a@x.com", "--json", "--explain"}, &out); err != nil {
+	if err := runProfile(context.Background(), app, profileArgs(t, "/report", "--as", "a@x.com", "--json", "--explain"), &out); err != nil {
 		t.Fatal(err)
 	}
 	var rep testReport
@@ -102,7 +112,7 @@ func TestProfile(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runProfile(context.Background(), app, []string{"/report", "--as", "a@x.com"}, &out); err != nil {
+	if err := runProfile(context.Background(), app, profileArgs(t, "/report", "--as", "a@x.com"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if text := out.String(); !strings.Contains(text, "GET /report  200") || !strings.Contains(text, "n+1 by-ref") || !strings.Contains(text, "(cold run: ") {
@@ -128,14 +138,14 @@ func TestProfileRefusesWrites(t *testing.T) {
 		a.Post("/w", func(c *Ctx) error { return c.Text(200, "ok") })
 	})
 	var out bytes.Buffer
-	if err := runProfile(context.Background(), app, []string{"POST", "/w", `{"a":1}`, "--json"}, &out); err != nil {
+	if err := runProfile(context.Background(), app, profileArgs(t, "POST", "/w", `{"a":1}`, "--json"), &out); err != nil {
 		t.Fatal(err)
 	}
 	var rep testReport
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil || rep.Cold != nil || rep.Note == "" || rep.Method != "POST" {
 		t.Errorf("POST report = %+v %v", rep, err)
 	}
-	if err := runProfile(context.Background(), app, []string{"no-slash"}, &out); err == nil {
+	if err := runProfile(context.Background(), app, profileArgs(t, "no-slash"), &out); err == nil {
 		t.Error("a target that is not a path is accepted")
 	}
 }

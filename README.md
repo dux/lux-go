@@ -53,10 +53,35 @@ It loads `.env` first (`lux.LoadDotEnv`) and refuses to run without `LUX_ENV`, s
 | `profile` | profiles one request in development, see [Profile](#profile) |
 | `jobs` | lists the [jobs](#jobs) with their schedule, status, last and next run and response |
 | `job` | `bin/app job <name> [json opts]` runs a job now, in the foreground and outside the queue, and prints its log lines; exits 1 when it fails |
-| `help` | lists the commands, each as `bin/app <command>`; a bare `bin/app` does the same |
+| `help` | lists every command as it is run, subcommands and options included, then the [scripts](#scripts); a bare `bin/app` does the same |
 
-An app adds its own as `lux.Command{Name, Summary, Run}`; `Run` gets a context that ends on SIGINT/SIGTERM and the arguments after the name.
-A name may be defined once, so an app cannot replace a built-in.
+An app adds its own as `lux.Command`, one per file, `app/code/cmd_<name>.go`, passed to `lux.Main`:
+
+```go
+// app/code/cmd_sync.go
+func syncCommand() lux.Command {
+	return lux.Command{Name: "sync", Summary: "pulls the readings once", Args: "[station]",
+		Opts: []lux.Opt{
+			{Name: "since", Value: "DATE", Default: "today", Summary: "first day to pull"},
+			{Name: "dry", Summary: "writes nothing"},
+		},
+		Run: func(ctx context.Context, app *lux.App, a lux.Args) error {
+			if len(a.Pos()) > 1 {
+				return a.Usage() // usage: bin/app sync [station] [--since DATE] [--dry]
+			}
+			return pull(ctx, app, a.Arg(0), a.String("since"), a.Bool("dry"))
+		}}
+}
+```
+
+* `Opts` are `--name value` or `--name=value` options (`Value` is the placeholder help shows) and `--name` flags (no `Value`); they may come anywhere after the command, and after `--` every argument is positional.
+  `a.String` gives a value or its `Default`, `a.Bool` a flag, `a.Pos` and `a.Arg(i)` the positional arguments.
+* A group has `Sub` instead of `Run`: `bin/app rule lint 12` runs its `lint` subcommand, `bin/app rule` lists the subcommands. Subcommands nest.
+* Lux parses and checks the arguments before the app boots: an unknown option, a flag given a value or a missing value fails with the usage line, and `bin/app <command> --help` (or `-h`) prints the usage, summary and options without a database.
+  `Args` only documents the positional arguments; `Run` checks their count and returns `a.Usage()`.
+* `Run` gets a context that ends on SIGINT/SIGTERM.
+  A name may be defined once (built-ins and scripts included), so an app cannot replace one.
+
 Add the steps where the app registers its models, so a test app built the same way gets them too:
 
 ```go
@@ -65,14 +90,29 @@ app.OnSeed(seedDemo)            // development demo data
 app.OnServe(startSyncLoop)      // after migrating, before listening; ctx ends at shutdown
 ```
 
-Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server.
+### Scripts
+
+Every lux app has one entry point, the committed script `./bin/app`, the same in development and on the server: every task is `bin/app <command>`, and `bin/app help` lists them all.
+A task that runs before or outside the app (the build, the tests) is a script in `./bin/app.d`, with a one-line `# description` as its second line: `bin/app build` runs `bin/app.d/build`.
+`bin/app` runs the script itself, before Go starts, so the build works before the binary exists; `bin/app help` lists the scripts after the commands.
+Files the app calls but people do not run (a bun helper, the asset watcher dboss starts) stay in `./bin`, outside `bin/app.d`.
+A script runs from the app root, `cd "$(dirname "$0")/../.."` when started directly.
+
 The build goes to `./bin/compiled/app` (git-ignored); a release ships both, without `go.mod`.
-In a checkout it defaults to development and drops an exported `DB_URL` (another app's would override `config/config.yaml`):
+In a checkout `bin/app` defaults to development and drops an exported `DB_URL` (another app's would override `config/config.yaml`):
 
 ```sh
 #!/bin/sh
-# runs the app: go run in a checkout (development by default), the compiled binary in a release
+# the entry point: bin/app <command> runs bin/app.d/<command> or the app's command (bin/app help lists both)
 cd "$(dirname "$0")/.."
+case "$1" in
+*/* | .*) ;;
+?*) if [ -f "bin/app.d/$1" ]; then
+	cmd=$1
+	shift
+	exec "bin/app.d/$cmd" "$@"
+fi ;;
+esac
 if [ -f go.mod ]; then
 	unset DB_URL # one exported for another app would override config/config.yaml
 	export LUX_ENV="${LUX_ENV:-development}"
@@ -81,22 +121,7 @@ fi
 exec ./bin/compiled/app "$@"
 ```
 
-An app has no Makefile: its other tasks are scripts in `./bin` too (`bin/test`, `bin/build`, ...), each with a one-line `# description` as its second line.
-`bin/help`, the same file in every app, lists them and then the `bin/app` commands:
-
-```sh
-#!/bin/sh
-# lists the bin scripts and the app commands
-cd "$(dirname "$0")/.."
-echo "scripts:"
-for f in bin/*; do
-	[ -f "$f" ] && [ -x "$f" ] || continue
-	printf '  %-18s %s\n' "$f" "$(sed -n '2s/^# *//p' "$f")"
-done
-[ -x bin/app ] || exit 0
-echo
-exec bin/app help
-```
+An app has no Makefile and no other entry point.
 
 ## Config
 

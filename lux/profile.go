@@ -487,35 +487,13 @@ func (e *devExplain) walk(n planNode) {
 // profileKey carries the record a profiled request fills (bin/app profile).
 type profileKey struct{}
 
-var profileUsage = "usage: bin/app profile [METHOD] PATH [JSON body] [--as EMAIL] [--explain] [--json]"
-
 // runProfile is the profile command.
-func runProfile(ctx context.Context, a *App, args []string, out io.Writer) error {
+func runProfile(ctx context.Context, a *App, args Args, out io.Writer) error {
 	if !a.Config.Dev() {
 		return fmt.Errorf("profile: refused in %s, it is for development", a.Config.Env)
 	}
-	method, target, body, as := http.MethodGet, "", "", ""
-	var explain, asJSON bool
-	var pos []string
-	for i := 0; i < len(args); i++ {
-		switch arg := args[i]; arg {
-		case "--as":
-			if i+1 == len(args) {
-				return errors.New(profileUsage)
-			}
-			i++
-			as = args[i]
-		case "--explain":
-			explain = true
-		case "--json":
-			asJSON = true
-		default:
-			if strings.HasPrefix(arg, "--") {
-				return fmt.Errorf("profile: unknown flag %s\n%s", arg, profileUsage)
-			}
-			pos = append(pos, arg)
-		}
-	}
+	method, target, body, as := http.MethodGet, "", "", args.String("as")
+	explain, asJSON, pos := args.Bool("explain"), args.Bool("json"), args.Pos()
 	if len(pos) > 0 && slices.Contains([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, strings.ToUpper(pos[0])) {
 		method, pos = strings.ToUpper(pos[0]), pos[1:]
 	}
@@ -526,14 +504,14 @@ func runProfile(ctx context.Context, a *App, args []string, out io.Writer) error
 	case 1:
 		target = pos[0]
 	default:
-		return errors.New(profileUsage)
+		return args.Usage()
 	}
 	host := a.Config.Host
 	if u, err := url.Parse(target); err == nil && u.Host != "" {
 		host, target = u.Scheme+"://"+u.Host, u.RequestURI()
 	}
 	if !strings.HasPrefix(target, "/") {
-		return fmt.Errorf("profile: %q is not a path\n%s", target, profileUsage)
+		return fmt.Errorf("profile: %q is not a path\n%w", target, args.Usage())
 	}
 	base, err := url.Parse(host)
 	if err != nil {
@@ -583,7 +561,3 @@ func runProfile(ctx context.Context, a *App, args []string, out io.Writer) error
 	return err
 }
 
-func profileCommand() Command {
-	return Command{Name: "profile", Summary: "profiles a request in development: the SQL by shape, cache hits and misses, views (--explain adds EXPLAIN ANALYZE)",
-		Run: func(ctx context.Context, app *App, args []string) error { return runProfile(ctx, app, args, os.Stdout) }}
-}
