@@ -93,6 +93,7 @@ func syncCommand() lux.Command {
 
 * `Opts` are `--name value` or `--name=value` options (`Value` is the placeholder help shows) and `--name` flags (no `Value`); they may come anywhere after the command, and after `--` every argument is positional.
   `a.String` gives a value or its `Default`, `a.Bool` a flag, `a.Pos` and `a.Arg(i)` the positional arguments.
+  A `Required` value option (no `Default`) must be given: help shows it without brackets, and the command fails with its usage line without it.
 * A group has `Sub` instead of `Run`: `bin/app rule lint 12` runs its `lint` subcommand, `bin/app rule` lists the subcommands. Subcommands nest.
 * Lux parses and checks the arguments before the app boots: an unknown option, a flag given a value or a missing value fails with the usage line, and `bin/app <command> --help` (or `-h`) prints the usage, summary and options without a database.
   `Args` only documents the positional arguments; `Run` checks their count and returns `a.Usage()`.

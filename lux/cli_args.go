@@ -90,6 +90,11 @@ func parseArgs(cmd Command, path string, raw []string) (a Args, help bool, err e
 			a.vals[name] = val
 		}
 	}
+	for _, o := range cmd.Opts {
+		if o.Required && a.vals[o.Name] == "" {
+			return a, false, fmt.Errorf("--%s is required\n%w", o.Name, a.Usage())
+		}
+	}
 	return a, false, nil
 }
 
@@ -109,9 +114,12 @@ func usageTail(cmd Command) string {
 		parts = append(parts, cmd.Args)
 	}
 	for _, o := range cmd.Opts {
-		if o.Value == "" {
+		switch {
+		case o.Value == "":
 			parts = append(parts, "[--"+o.Name+"]")
-		} else {
+		case o.Required:
+			parts = append(parts, "--"+o.Name+" "+o.Value)
+		default:
 			parts = append(parts, "[--"+o.Name+" "+o.Value+"]")
 		}
 	}

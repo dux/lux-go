@@ -51,7 +51,7 @@ var testCommands = []Command{
 		Run:  noRun},
 	{Name: "rule", Summary: "crop rules", Sub: []Command{
 		{Name: "lint", Summary: "checks a rule", Args: "[id]", Run: noRun},
-		{Name: "run", Summary: "runs a rule on a field", Args: "<id>", Opts: []Opt{{Name: "field", Value: "REF"}}, Run: noRun},
+		{Name: "run", Summary: "runs a rule on a field", Args: "<id>", Opts: []Opt{{Name: "field", Value: "REF", Required: true, Summary: "the field"}}, Run: noRun},
 	}},
 }
 
@@ -79,7 +79,7 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 	}
 	for _, want := range []string{"  bin/app serve", "  bin/app seed", "  bin/app lux ", "\n    job <name> [json opts]", "\n    render [METHOD] PATH",
 		"  bin/app sync [station] [--since DATE] [--dry]", "pulls the readings once",
-		"  bin/app rule ", "\n    lint [id]", "\n    run <id> [--field REF]", "bin/app help",
+		"  bin/app rule ", "\n    lint [id]", "\n    run <id> --field REF ", "bin/app help",
 		"scripts (bin/app.d):", "bin/app build", "build the app", "bin/app test"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help lacks %q:\n%s", want, out.String())
@@ -99,8 +99,12 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := runCommand("rule", nil, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app rule <command>") || !strings.Contains(out.String(), "\n  run <id> [--field REF]") {
+	if err := runCommand("rule", nil, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app rule <command>") || !strings.Contains(out.String(), "\n  run <id> --field REF ") {
 		t.Errorf("group help: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := runCommand("rule", []string{"run", "--help"}, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "the field (required)") {
+		t.Errorf("--help of a command with a required option: %v\n%s", err, out.String())
 	}
 	out.Reset()
 	if err := runCommand("lux", []string{"profile", "--help"}, boot, testCommands, &out); err != nil || !strings.Contains(out.String(), "usage: bin/app lux profile [METHOD] PATH [JSON body] [--as EMAIL]") {
@@ -116,6 +120,9 @@ func TestRunCommandBeforeBoot(t *testing.T) {
 		{"sycn", nil, testCommands, `unknown command "sycn"`},
 		{"rule", []string{"lnt"}, testCommands, `unknown command "rule lnt"`},
 		{"sync", []string{"--sicne", "x"}, testCommands, "unknown option --sicne"},
+		{"rule", []string{"run", "7"}, testCommands, "--field is required\nusage: bin/app rule run <id> --field REF"},
+		{"help", nil, []Command{{Name: "x", Run: noRun, Opts: []Opt{{Name: "dry", Required: true}}}}, "--dry is required, so it needs a Value"},
+		{"help", nil, []Command{{Name: "x", Run: noRun, Opts: []Opt{{Name: "at", Value: "T", Default: "now", Required: true}}}}, "--at is required, so it needs a Value and no Default"},
 		{"build", nil, testCommands, "run it as bin/app build"},
 		{"help", nil, []Command{{Name: "migrate", Run: noRun}}, `command "migrate" is defined twice`},
 		{"help", nil, []Command{{Name: "lux", Run: noRun}}, `command "lux" is defined twice`},

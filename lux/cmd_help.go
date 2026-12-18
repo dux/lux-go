@@ -120,6 +120,9 @@ func printCommandHelp(out io.Writer, c Command, path string) error {
 			if o.Default != "" {
 				line += " (default " + o.Default + ")"
 			}
+			if o.Required {
+				line += " (required)"
+			}
 			fmt.Fprintf(w, "  %s\t%s\n", name, line)
 		}
 	}

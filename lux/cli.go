@@ -58,10 +58,11 @@ type Command struct {
 // Opt is one --name option of a command: a flag when Value is empty, else it takes a value
 // (--name v or --name=v) that help shows as Value.
 type Opt struct {
-	Name    string
-	Value   string // the placeholder of the value in help ("EMAIL"); empty for a flag
-	Default string // the value when the option is not given
-	Summary string
+	Name     string
+	Value    string // the placeholder of the value in help ("EMAIL"); empty for a flag
+	Default  string // the value when the option is not given
+	Required bool   // a value option the command refuses to run without (no Default)
+	Summary  string
 }
 
 func builtinCommands() []Command {
@@ -180,6 +181,9 @@ func checkCommand(c Command, path string) error {
 	for _, o := range c.Opts {
 		if o.Name == "help" || seen[o.Name] {
 			return fmt.Errorf("command %q: option --%s is defined twice", path, o.Name)
+		}
+		if o.Required && (o.Value == "" || o.Default != "") {
+			return fmt.Errorf("command %q: option --%s is required, so it needs a Value and no Default", path, o.Name)
 		}
 		seen[o.Name] = true
 	}
