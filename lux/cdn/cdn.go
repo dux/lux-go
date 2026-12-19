@@ -443,6 +443,19 @@ func (s Store) Get(ctx context.Context, key string) ([]byte, error) {
 	return nil, failure("get", key, res)
 }
 
+// URL is the public address of key as PutObject stores it (<dev/> prepended in development): on
+// R2 when the keys are configured, else the host-relative /uploads/<key>. KeyFor reverses it.
+func (s Store) URL(key string) (string, error) {
+	key, err := s.storeKey(key)
+	if err != nil {
+		return "", err
+	}
+	if s.r2() {
+		return strings.TrimRight(s.R2.PublicURL, "/") + "/" + key, nil
+	}
+	return "/" + LocalDir + "/" + key, nil
+}
+
 // KeyFor is the key, as PutObject takes it, of a URL this store produced: its R2 public URL or
 // its local /uploads/ path. Any other URL is false.
 func (s Store) KeyFor(u string) (string, bool) {

@@ -297,6 +297,9 @@ func TestKeyFor(t *testing.T) {
 				if k, ok := s.KeyFor(u); !ok || k != "hash/abc.pdf" {
 					t.Errorf("local dev=%v KeyFor(%q) = %q %v", dev, u, k, ok)
 				}
+				if got, err := s.URL("hash/abc.pdf"); err != nil || got != u {
+					t.Errorf("local dev=%v URL = %q %v, want %q", dev, got, err, u)
+				}
 				continue
 			}
 			pub := "https://cdn.example.com/hash/abc.pdf"
@@ -305,6 +308,12 @@ func TestKeyFor(t *testing.T) {
 			}
 			if k, ok := s.KeyFor(pub); !ok || k != "hash/abc.pdf" {
 				t.Errorf("r2 dev=%v KeyFor(%q) = %q %v", dev, pub, k, ok)
+			}
+			if got, err := s.URL("hash/abc.pdf"); err != nil || got != pub {
+				t.Errorf("r2 dev=%v URL = %q %v, want %q", dev, got, err, pub)
+			}
+			if _, err := s.URL("../x"); err == nil {
+				t.Error("URL took a bad key")
 			}
 			for _, foreign := range []string{
 				"https://evil.example.com/hash/abc.pdf", "http://cdn.example.com/hash/abc.pdf",
