@@ -206,7 +206,8 @@ Env `HOST` (the public base URL, e.g. a dev proxy's port), `PORT` (listens on `1
 ## Models
 
 Models are [Bun](https://bun.uptrace.dev) models: `bun.BaseModel` names the table and `bun` tags name the columns.
-Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `lux.Date` (`date`), `[]string` (`text[]`), `[]float64` (`double precision[]`), `[]lux.Date` (`date[]`) and `map[string]any` (`jsonb`), or a pointer to one; the slices need `,array`.
+Field types are `string`, `int`, `int32`, `int64`, `float64`, `bool`, `time.Time`, `lux.Date` (`date`), `[]string` (`text[]`), `[]float64` (`double precision[]`), `[]lux.Date` (`date[]`), `map[string]any` (`jsonb`, default `{}`) and `[]map[string]any` (`jsonb` holding a list of objects, default `[]`), or a pointer to one.
+The Postgres array slices need `,array`; the `jsonb` types refuse it, since a list of objects is one `jsonb` value, never a Postgres array of `jsonb`.
 `bun:",type:..."` gives a column its own SQL type with the same Go type and default (``Rate float64 `bun:"rate,type:numeric(12,4)"` ``, ``Code string `bun:"code,type:varchar(3)"` ``), for a schema shaped elsewhere.
 A model also embeds `lux.Record` (`ref`, `created_at`, `updated_at`, `creator_ref`, `updater_ref`) and implements `Short`, `Full` and `Can`.
 `lux:"required,unique,index,email,readonly,immutable,min=N,max=N"` adds rules, `doc:"..."` documents the API param.
@@ -523,7 +524,7 @@ A model with a `Scope(c, q *bun.SelectQuery) *bun.SelectQuery` method also gets 
 The generated `create` and `update` take every column but the Record and `readonly` ones, and save through `c.Create` and `c.Update`, so `immutable` and `CanSet` apply: a column the caller may not set fails with a 403 field error.
 The generated `update` takes an optional `updated_at`: the version the client edited, compared to the second and refused with `conflict` when the object changed since.
 In `update`, `null` on a pointer field clears it (`"due_at": null`); everywhere else `null` counts as absent.
-Custom actions take a params struct; its field types are the model's (`[]float64` is `number[]`, `lux.Date` is `date`, `[]lux.Date` is `date[]`), and a `json.RawMessage` field takes any JSON value (a list of objects) for the action to decode:
+Custom actions take a params struct; its field types are the model's (`[]float64` is `number[]`, `lux.Date` is `date`, `[]lux.Date` is `date[]`, `map[string]any` is `object`, `[]map[string]any` is `object[]`), and a `json.RawMessage` field takes any JSON value for the action to decode:
 
 ```go
 lux.API(app, lux.Spec{Name: "project/mine", Summary: "My projects."}, func(c *lux.Ctx, p struct{}) (any, error) {
@@ -662,6 +663,8 @@ A group registers its routes like the app does: `Get`, `Post`, `Match` and `Hand
 lux matches the group once per request, before the `app.Before` hooks, so they can read its name from `c.Group()` (`""` when no group claims the host); a context lux did not serve, such as a test's with `R` set, matches its host on the call.
 A request then goes to the app routes when one matches (`app.Handle`, lux's `/api/` and auth paths), else to its group: the group's `Before` hooks run first (a hook that answers ends routing), then its route, or its 404 or 405, so a path registered on one site never answers on another.
 App routes never run group hooks, so a tenant lookup in `Before` stays off `/api/` and the other app-wide paths.
+`Isolated()` keeps the app routes off a group's hosts altogether: `app.Handle` routes, lux's `/api/`, auth, stream, locale and job viewer paths and `/healthcheck` are the group's own paths there (its routes, else its 404, as a page, not the API envelope), so a host serving outside content owns every path (a tenant's site, a custom domain: `app.Group("site").Subdomain("*").Default().Isolated()`).
+The `app.Before` hooks still run, and so does the session, so a signed-in user is known on such a host when the cookie reaches it.
 Groups and `static` exclude each other: its `/` catch-all would hide every group.
 
 `GET /healthcheck` answers `ok` before the session, the user and `app.Before`, and is not logged.
@@ -722,7 +725,7 @@ Templates are `html/template` with `c` as their data; the layout also gets the r
 `{{partial "shared/card" .Var.item}}` renders `views/shared/card.{html,haml,md}` with that data, and partials may call partials.
 `app.Funcs(template.FuncMap{...})`, called before `Run`, adds funcs to every page, layout and partial.
 A func that needs the request takes the page data as its first arg (`{{myFunc $}}`): `lux.PageCtx(data, "myFunc")` is its `*lux.Ctx` in a page and a layout alike, else an error naming the func.
-The built-in `api` func reads data through an API action (see API).
+The built-in `api` func reads data through an API action (see API); `form` and `field` render forms (see Forms).
 
 ```html
 <title>{{.Var.title}} - {{.Var.app_name}}</title>
@@ -765,6 +768,74 @@ Output has no whitespace between lines; a line after text (not a tag) gets one s
 Development re-reads views on every render.
 Production parses every view under `views` once, when `Run` starts (a view that fails to parse stops the boot), and never reads the dir again, so files replaced under a running process are not mixed in; code outside `Run` (a job, a CLI command) loads them on its first render.
 Rendering goes into a buffer first, so a template error is a clean 500, never half a page.
+
+## Forms
+
+One form helper for every app, the markup of lux-fw's `HtmlForm` and `HtmlInput` that lux-fw's Fez inputs read.
+Every page, layout and partial has the built-in `form` and `field` funcs; the `api-form` element is written in the view and the helper renders what goes inside:
+
+```haml
+- $f := form $ .Var.pay_method "done" "follow"
+%api-form{action: "{{$f.Action}}", done: "{{$f.Done}}"}
+  = $f.Row "name"
+  = $f.Row "kind" "as" "select" "options" .Var.kinds "null" "-- none --"
+  = field $ "disposal_date" "as" "date" "label" "Date" "value" (today $)
+  = $f.Submit "Save" "delete" "/pay-methods"
+  = $f.Hidden
+```
+
+`form $ obj [key value ...]` takes the record the form edits (a loaded one: update, a new one: create) or `nil` for an action with no model.
+`$f.Action` is `/api/<name>/create` or `/api/<name>/update`, `<name>` being the name the model is registered under (`lux.Register[T](app, name)`), never derived from the type; the `"action"` option replaces it.
+`"done"` is api-form's done handler: `refresh` by default, a path, or `"follow"`, the record's page from `FormRecordPath` (`/bills/REF` for a new record, which api-form fills in with the created ref).
+`lux.Authorize` asks the model's `Can` for create or update: a record the viewer may not save has `$f.Denied`, and its first row, `Submit`, `Hidden` or `$f.Notice` renders `<ui-info type="error">` with the message (up to ` - `), once.
+Go code calls `lux.NewForm(c, obj, kv...)` and `lux.FormField(c, name, kv...)`, the same funcs.
+
+`$f.Row "col" [key value ...]` renders `<div class="form-row as-<as>"><label for="id">Label</label>input hint</div>`.
+Label, hint, icon, input kind, options and value come from the model's struct tags and field, each overridden by an option of the same name; options a row does not use are attributes of the input (props of a Fez element):
+
+| tag | meaning |
+|---|---|
+| `label:"Name"` | label text, else the column humanized (`unit_price` is "Unit price", a `_ref`, `_id` or `_sid` suffix dropped) |
+| `hint:"..."` | `<small class="gray">` after the input |
+| `as:"date"` | input kind, else a record column guesses: options given is `select`, `bool` is `checkbox`, `lux.Date` is `date`, `time.Time` is `datetime`, anything else `string`; a row without a record is `text` |
+| `icon:"search"` | icon of a `string` input |
+| `options:"name"` | option set name, see below |
+| `default:"x"` | value of a blank column |
+
+Other row options: `"info"` (text under the label), `"flag"` (a `ui-flag` after the label: `true`, a two letter locale or a style), `"null"` (the first, empty option of a select), `"placeholder"` (an `email` column and a column ending in `url` get one by default).
+`"collection"` is `"options"`.
+A row without a record takes its value from the query parameter of its name.
+`id` is `i_<n>`, counted per request; the input's `name` is the column.
+`$f.HiddenField "partner_ref" .Ref` is a hidden input (`"type" "number"` for a number); `$f.Hidden` renders what no row sent: a saved record's `ref`, a new record's text columns.
+`$f.Submit "Save" [key value ...]` is the button row: `"icon"`, `"class"`, `"style"`, `"cancel"` and `"back"` (links after the button), `"delete" "/list"` (the saved record's inline-confirmed delete button, then going to that path), `"narrow"`, `"after"`; the rest are attributes of the button.
+There is no `_csrf` input: api-form sends the token as a header.
+
+Built-in input kinds: `string` and `text` (with `"prefix"` and `"icon"`), `password`, `email`, `range`, `file`, `hidden`, `textarea`, `memo` and `raw` (`input-textarea`), `date` and `datetime` (`input-date`, `input-datetime`, ISO values; a `time.Time` shows in the `FormLocation` zone, UTC by default), `checkbox` (`input-checkbox`), `checkboxes` (one checkbox per option, posted as `name[]`), `select` and `select_dialog` (`input-select`, `input-select-dialog` with `<option>` children; a select of a number column gets `data-type="number"` so api-form posts a number), `dialog` (`input-dialog`, `"class" "<registered model>"` titles it with that record's `DisplayName()` or `Name`) and `cdn_file`, `cdn_image`, `image` (`input-image`).
+Fez elements get their options as one JSON object in `data-props`; a float is printed as Ruby's `Float#to_s` (`8.0`).
+
+Options of a select or checkboxes row: `"options"` is a literal list (`[][2]string` value and label pairs, `[]string`, `[][]string`, `map[string]string` ordered by key, or a value with `Select() [][2]string`, `lux.FormSelect`) or a name.
+A name is an option set registered with `app.FormOptions`, else asked of the record: a model with `Options(c *lux.Ctx, name string) [][2]string` (`lux.FormOptioner`) answers per record, so its lists may depend on its owner.
+Without `"options"` the column name is the name.
+
+Register what is app specific before `Run`; each panics on a bad or duplicate registration:
+
+```go
+app.FormTag("currency", "input-currency")             // as "currency": <input-currency data-props=...>
+app.FormInput("partner", func(in *lux.FormInput) (string, error) {
+	if ref := in.Str("value"); ref != "" {
+		in.Set("title", partnerName(in.Ctx, ref))
+	}
+	return in.Tag("input-partner"), nil
+})
+app.FormOptions("invoice.payment_methods", func(c *lux.Ctx) [][2]string { return methods })
+app.FormRecordPath(func(m lux.Model) string { return pathOf(m) })
+app.FormLocation(zagreb)
+```
+
+`FormInput` registers an input kind (`"as" "partner"`, or the `as` tag): the func returns the markup inside the row.
+It reads the row through `in.Get`, `in.Str`, `in.Has`, `in.Set`, `in.SetDefault`, `in.Take`, `in.Options()` (the resolved option list), `in.Ctx`, `in.Form`, `in.Name` and `in.Record`; `in.Tag(element, drop...)` writes the element with every option but `options` (and `drop`) as `data-props`.
+A built-in kind cannot be replaced.
+`lux.ModelFields(type)` is the columns of a model struct by bun name with their tags (`lux.ModelField`), for app code that reads the same tags.
 
 ## Verbose log
 

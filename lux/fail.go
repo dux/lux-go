@@ -44,7 +44,7 @@ func (a *App) fail(c *Ctx, err error) {
 		return // the handler already started its answer; the log has the error
 	}
 	switch {
-	case strings.HasPrefix(c.R.URL.Path, "/api/"):
+	case strings.HasPrefix(c.R.URL.Path, "/api/") && (c.group == nil || !c.group.isolated):
 		writeEnvelope(c.W, e)
 	case strings.Contains(c.R.Header.Get("Accept"), "text/html"):
 		page := errorPage{Status: e.Status, Title: http.StatusText(e.Status), Message: e.Message, ID: e.ID}

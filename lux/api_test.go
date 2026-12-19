@@ -13,10 +13,11 @@ import (
 )
 
 type echoParams struct {
-	Text  string         `json:"text" lux:"required" doc:"what to echo"`
-	Times *int           `json:"times"`
-	Tags  []string       `json:"tags"`
-	Meta  map[string]any `json:"meta"`
+	Text  string           `json:"text" lux:"required" doc:"what to echo"`
+	Times *int             `json:"times"`
+	Tags  []string         `json:"tags"`
+	Meta  map[string]any   `json:"meta"`
+	Rows  []map[string]any `json:"rows"`
 }
 
 func apiApp(t *testing.T) (*App, *User, *User) {
@@ -108,8 +109,8 @@ func TestAPIRefusals(t *testing.T) {
 			map[string]any{"email": "must be a valid email"}},
 		{"unique", "ann@example.com", "user/update", `{"ref":"` + ann.Ref + `","email":"bob@example.com"}`, 400, "invalid_request", "email is already taken",
 			map[string]any{"email": "is already taken"}},
-		{"typed params", "", "util/echo", `{"times":1.5,"tags":"a","meta":[]}`, 400, "invalid_request", "text is required, times must be an integer, tags must be an array of strings, meta must be an object",
-			map[string]any{"text": "is required", "times": "must be an integer", "tags": "must be an array of strings", "meta": "must be an object"}},
+		{"typed params", "", "util/echo", `{"times":1.5,"tags":"a","meta":[],"rows":[1]}`, 400, "invalid_request", "text is required, times must be an integer, tags must be an array of strings, meta must be an object, rows must be an array of objects",
+			map[string]any{"text": "is required", "times": "must be an integer", "tags": "must be an array of strings", "meta": "must be an object", "rows": "must be an array of objects"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, body := call(t, app, tc.as, tc.action, tc.body)
@@ -146,8 +147,8 @@ func TestAPITransport(t *testing.T) {
 		}
 		return do(app, req)
 	}
-	if status, body := post("application/json; charset=utf-8", "http://lvh.me:3000", `{"text":"hi","times":2,"tags":["a"],"meta":{"k":1}}`); status != 200 ||
-		body != `{"ok":true,"data":{"text":"hi","times":2,"tags":["a"],"meta":{"k":1}}}` {
+	if status, body := post("application/json; charset=utf-8", "http://lvh.me:3000", `{"text":"hi","times":2,"tags":["a"],"meta":{"k":1},"rows":[{"kind":"hero"}]}`); status != 200 ||
+		body != `{"ok":true,"data":{"text":"hi","times":2,"tags":["a"],"meta":{"k":1},"rows":[{"kind":"hero"}]}}` {
 		t.Errorf("echo = %d %s", status, body)
 	}
 	if status, body := post("text/plain", "", `{"text":"hi"}`); status != 400 || errorOf(t, body)["message"] != "Content-Type must be application/json" {
@@ -252,6 +253,37 @@ func TestGroups(t *testing.T) {
 		status, body := do(app, httptest.NewRequest(tc.method, tc.url, nil))
 		if status != tc.status || !strings.HasPrefix(body, tc.body) || !reflect.DeepEqual(seen, tc.seen) {
 			t.Errorf("%s %s = %d %q, hooks %v", tc.method, tc.url, status, body, seen)
+		}
+	}
+}
+
+// An Isolated group's hosts never reach the app routes: lux's /api, auth and /healthcheck and the
+// app's own routes answer there as the group's paths, while other hosts keep them.
+func TestIsolatedGroup(t *testing.T) {
+	app := newApp(t, nil, func(a *App) {
+		a.Get("/shared", func(c *Ctx) error { return c.Text(200, "app") })
+		a.Group("promo").Subdomain("")
+		site := a.Group("site").Subdomain("*").Default().Isolated()
+		site.Get("/shared", func(c *Ctx) error { return c.Text(200, "site shared") })
+		site.Get("/api/{rest...}", func(c *Ctx) error { return c.Text(200, "site api") })
+	})
+	for _, tc := range []struct {
+		method, url string
+		status      int
+		body        string
+	}{
+		{"GET", "http://lvh.me:3000/shared", 200, "app"},
+		{"GET", "http://lvh.me:3000/healthcheck", 200, "ok"},
+		{"GET", "http://lvh.me:3000/api/openapi.json", 200, "{"},
+		{"GET", "http://acme.lvh.me:3000/shared", 200, "site shared"},
+		{"GET", "http://acme.lvh.me:3000/api/openapi.json", 200, "site api"},
+		{"POST", "http://acme.example/api/util/echo", 405, "POST is not allowed on /api/util/echo"},
+		{"GET", "http://acme.example/healthcheck", 404, "no page at /healthcheck"},
+		{"GET", "http://acme.example/authcog", 404, "no page at /authcog"},
+	} {
+		status, body := do(app, httptest.NewRequest(tc.method, tc.url, nil))
+		if status != tc.status || !strings.HasPrefix(body, tc.body) {
+			t.Errorf("%s %s = %d %q", tc.method, tc.url, status, body)
 		}
 	}
 }

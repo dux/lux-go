@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,11 +26,12 @@ func (*itemV1) Can(*Ctx, Action) error  { return nil }
 type itemV2 struct {
 	bun.BaseModel `bun:"table:items"`
 	Record
-	Title string    `bun:"title" lux:"unique"`
-	Count int       `bun:"count"`
-	Tags  []string  `bun:"tags,array" lux:"index"`
-	Note  *string   `bun:"note"`
-	Point []float64 `bun:"point,array"`
+	Title  string           `bun:"title" lux:"unique"`
+	Count  int              `bun:"count"`
+	Tags   []string         `bun:"tags,array" lux:"index"`
+	Note   *string          `bun:"note"`
+	Point  []float64        `bun:"point,array"`
+	Blocks []map[string]any `bun:"blocks" lux:"index"`
 }
 
 func (*itemV2) Short(*Ctx) (any, error) { return nil, nil }
@@ -106,20 +108,23 @@ func TestMigrate(t *testing.T) {
 	}
 	cols = columns(t, pool)
 	for col, want := range map[string]string{
-		"count": "bigint NO 0",
-		"tags":  "ARRAY NO '{}'::text[]",
-		"note":  "text YES -",
-		"point": "ARRAY NO '{}'::double precision[]",
+		"count":  "bigint NO 0",
+		"tags":   "ARRAY NO '{}'::text[]",
+		"note":   "text YES -",
+		"point":  "ARRAY NO '{}'::double precision[]",
+		"blocks": "jsonb NO '[]'::jsonb",
 	} {
 		if cols[col] != want {
 			t.Errorf("column %s = %q, want %q", col, cols[col], want)
 		}
 	}
-	if len(cols) != 10 {
+	if len(cols) != 11 {
 		t.Errorf("columns = %v", cols)
 	}
-	if def := indexes(t, pool)["items_tags_idx"]; !strings.Contains(def, "USING gin") {
-		t.Errorf("gin index = %q", def)
+	for _, name := range []string{"items_tags_idx", "items_blocks_idx"} {
+		if def := indexes(t, pool)[name]; !strings.Contains(def, "USING gin") {
+			t.Errorf("gin index %s = %q", name, def)
+		}
 	}
 
 	var items []*itemV2
@@ -127,13 +132,13 @@ func TestMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Count != 0 || items[0].Tags == nil || len(items[0].Tags) != 0 || items[0].Note != nil {
+	if len(items) != 1 || items[0].Count != 0 || items[0].Tags == nil || len(items[0].Tags) != 0 || items[0].Note != nil || items[0].Blocks == nil || len(items[0].Blocks) != 0 {
 		t.Errorf("old row after migrate = %+v", items)
 	}
 	if err := system(v2).Create(&itemV2{Title: "kept"}); err == nil || err.Error() != "title is already taken" {
 		t.Errorf("duplicate title err = %v", err)
 	}
-	put := &itemV2{Title: "placed", Point: []float64{45.81234, 15.97781}}
+	put := &itemV2{Title: "placed", Point: []float64{45.81234, 15.97781}, Blocks: []map[string]any{{"kind": "hero", "n": 2}, {"kind": "text"}}}
 	if err := system(v2).Create(put); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +146,36 @@ func TestMigrate(t *testing.T) {
 	if err != nil || len(got.Point) != 2 || got.Point[0] != 45.81234 || got.Point[1] != 15.97781 {
 		t.Errorf("point round trip = %+v, %v", got, err)
 	}
+	if want := []map[string]any{{"kind": "hero", "n": float64(2)}, {"kind": "text"}}; got == nil || !reflect.DeepEqual(got.Blocks, want) {
+		t.Errorf("blocks round trip = %+v", got)
+	}
+	var kinds []string
+	if err := system(v2).DB().NewSelect().Table("items").ColumnExpr("jsonb_array_elements(blocks)->>'kind'").Where("ref = ?", put.Ref).Scan(ctx, &kinds); err != nil || !reflect.DeepEqual(kinds, []string{"hero", "text"}) {
+		t.Errorf("blocks as stored = %v, %v", kinds, err)
+	}
+}
+
+type itemArrayJSON struct {
+	bun.BaseModel `bun:"table:items"`
+	Record
+	Blocks []map[string]any `bun:"blocks,array"`
+}
+
+func (*itemArrayJSON) Short(*Ctx) (any, error) { return nil, nil }
+func (*itemArrayJSON) Full(*Ctx) (any, error)  { return nil, nil }
+func (*itemArrayJSON) Can(*Ctx, Action) error  { return nil }
+
+// a list of objects is one jsonb value, never a Postgres array of jsonb
+func TestJSONListRefusesArrayTag(t *testing.T) {
+	cfg := &Config{}
+	cfg.Cache.MaxMB = 1
+	app := openApp(t, cfg, testPool(t))
+	defer func() {
+		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "is jsonb and takes no ,array") {
+			t.Errorf("panic = %v", p)
+		}
+	}()
+	Register[itemArrayJSON](app, "item")
 }
 
 type itemMember struct {

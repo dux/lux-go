@@ -137,6 +137,7 @@ func (a *App) parseView(name string, dbg *debugLog) (*view, error) {
 		}
 	}
 	funcs := template.FuncMap{"partial": a.partial(dbg), "pjaxLayout": pjaxLayout, "cspNonce": cspNonce, "api": a.apiCall}
+	maps.Copy(funcs, formTemplateFuncs())
 	maps.Copy(funcs, a.funcs)
 	t, err := template.New(path).Funcs(funcs).Parse(src)
 	if err != nil {

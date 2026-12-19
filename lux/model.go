@@ -248,18 +248,19 @@ func (ix Index) name(table string) string {
 const maxIdent = 63
 
 var sqlTypes = map[reflect.Type][2]string{ // Go type -> SQL type, NOT NULL default
-	reflect.TypeFor[string]():         {"text", "''"},
-	reflect.TypeFor[int]():            {"bigint", "0"},
-	reflect.TypeFor[int64]():          {"bigint", "0"},
-	reflect.TypeFor[int32]():          {"integer", "0"},
-	reflect.TypeFor[float64]():        {"double precision", "0"},
-	reflect.TypeFor[bool]():           {"boolean", "false"},
-	reflect.TypeFor[time.Time]():      {"timestamptz", "now()"},
-	reflect.TypeFor[Date]():           {"date", "CURRENT_DATE"},
-	reflect.TypeFor[[]Date]():         {"date[]", "'{}'"},
-	reflect.TypeFor[[]string]():       {"text[]", "'{}'"},
-	reflect.TypeFor[[]float64]():      {"double precision[]", "'{}'"},
-	reflect.TypeFor[map[string]any](): {"jsonb", "'{}'"},
+	reflect.TypeFor[string]():           {"text", "''"},
+	reflect.TypeFor[int]():              {"bigint", "0"},
+	reflect.TypeFor[int64]():            {"bigint", "0"},
+	reflect.TypeFor[int32]():            {"integer", "0"},
+	reflect.TypeFor[float64]():          {"double precision", "0"},
+	reflect.TypeFor[bool]():             {"boolean", "false"},
+	reflect.TypeFor[time.Time]():        {"timestamptz", "now()"},
+	reflect.TypeFor[Date]():             {"date", "CURRENT_DATE"},
+	reflect.TypeFor[[]Date]():           {"date[]", "'{}'"},
+	reflect.TypeFor[[]string]():         {"text[]", "'{}'"},
+	reflect.TypeFor[[]float64]():        {"double precision[]", "'{}'"},
+	reflect.TypeFor[map[string]any]():   {"jsonb", "'{}'"},
+	reflect.TypeFor[[]map[string]any](): {"jsonb", "'[]'"},
 }
 
 func newField(model string, bf *bunschema.Field) field {
@@ -275,7 +276,10 @@ func newField(model string, bf *bunschema.Field) field {
 	if !ok {
 		panic(fmt.Sprintf("lux: %s.%s: unsupported type %s", model, sf.Name, sf.Type))
 	}
-	if base.Kind() == reflect.Slice && !bf.Tag.HasOption("array") {
+	if sql[0] == "jsonb" && bf.Tag.HasOption("array") {
+		panic(fmt.Sprintf("lux: %s.%s: a %s column is jsonb and takes no ,array", model, sf.Name, base))
+	}
+	if base.Kind() == reflect.Slice && sql[0] != "jsonb" && !bf.Tag.HasOption("array") {
 		panic(fmt.Sprintf("lux: %s.%s: a %s column needs bun:\"%s,array\"", model, sf.Name, base, bf.Name))
 	}
 	f.sqlType = sql[0]

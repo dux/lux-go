@@ -56,6 +56,7 @@ type App struct {
 	bySub    map[string]*Group // Subdomain claims by name
 	anySub   *Group            // Subdomain("*")
 	fallback *Group            // Default
+	forms    formRegistry      // FormInput, FormOptions, FormRecordPath, FormLocation
 	views    map[string]*view  // production only, filled by loadFiles
 	funcs    template.FuncMap
 
@@ -261,7 +262,7 @@ type ctxKey struct{}
 // serve answers GET /healthcheck and, in development, the dev menu's paths, then recovers
 // panics, loads the session, checks CSRF, resolves the current user and logs the request.
 func (a *App) serve(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthcheck" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if r.URL.Path == "/healthcheck" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !a.isolatedHost(r) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")
 		return
@@ -317,6 +318,12 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.route(c, sw)
+}
+
+// isolatedHost is true when an Isolated group claims r's host.
+func (a *App) isolatedHost(r *http.Request) bool {
+	g := a.hostGroup(&Ctx{App: a, R: r})
+	return g != nil && g.isolated
 }
 
 // wrap adapts a HandlerFunc: a returned error goes to App.fail.

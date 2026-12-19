@@ -9,10 +9,11 @@ import (
 // one process (a marketing host, a dashboard host, tenant hosts) gives each its group, so a path
 // registered on one never answers on another.
 type Group struct {
-	app    *App
-	name   string
-	mux    *http.ServeMux
-	before []HandlerFunc
+	app      *App
+	name     string
+	mux      *http.ServeMux
+	before   []HandlerFunc
+	isolated bool
 }
 
 // Group returns the group name, made on first use. It serves the hosts it claims (Subdomain,
@@ -61,6 +62,16 @@ func (g *Group) claim(slot **Group, what string) {
 		panic("lux: groups " + (*slot).name + " and " + g.name + " both claim " + what)
 	}
 	*slot = g
+}
+
+// Isolated keeps the app routes off the group's hosts: app.Handle routes, lux's /api, auth,
+// stream, locale and job viewer paths and /healthcheck answer there as the group's own paths
+// (its routes, else its 404), so a host serving outside content (a tenant's site, a custom
+// domain) owns every path. app.Before hooks still run.
+func (g *Group) Isolated() *Group {
+	g.app.mustNotStart()
+	g.isolated = true
+	return g
 }
 
 // Before adds hooks that run, in order, for a request going to this group: after app.Before and
@@ -121,11 +132,15 @@ func (a *App) hostGroup(c *Ctx) *Group {
 	return a.fallback
 }
 
-// route answers a request the app.Before hooks left open: an app route when one matches, else
-// the request's group (its Before hooks, then its route, 404 or 405), else the app's 404 or 405.
+// route answers a request the app.Before hooks left open: an app route when one matches (never
+// on an Isolated group's host), else the request's group (its Before hooks, then its route, 404
+// or 405), else the app's 404 or 405.
 func (a *App) route(c *Ctx, sw *statusWriter) {
 	mux := a.mux
-	_, pattern := mux.Handler(c.R)
+	pattern := ""
+	if c.group == nil || !c.group.isolated {
+		_, pattern = mux.Handler(c.R)
+	}
 	if pattern == "" && c.group != nil {
 		for _, h := range c.group.before {
 			if err := h(c); err != nil {
