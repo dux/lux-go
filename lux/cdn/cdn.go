@@ -63,15 +63,16 @@ var (
 
 // Put stores an image under <dev/>hash/<prefix>/<sha1>.<ext> (Ruby's Cdn.upload_hash) and returns
 // its public URL: on R2 when the keys are configured, else the host-relative /uploads/<key>.
-// It converts to AVIF where ImageMagick is installed (img.ToAVIF).
+// It converts to WebP what img.ToWebP does.
 func (s Store) Put(ctx context.Context, data []byte, prefix string) (string, error) {
 	kind := img.Sniff(data)
 	if kind == "" {
 		return "", lux.Invalid("Only PNG, JPEG, GIF, WebP, BMP or AVIF images can be uploaded")
 	}
 	ext := img.Ext(kind)
-	if avif := img.ToAVIF(ctx, data, kind); avif != nil {
-		data, kind, ext = avif, "image/avif", ".avif"
+	if webp := img.ToWebP(data, kind); webp != nil {
+		data, kind = webp, "image/webp"
+		ext = img.Ext(kind)
 	}
 	sum := sha1.Sum(data)
 	parts := []string{"hash", prefix, hex.EncodeToString(sum[:]) + ext}

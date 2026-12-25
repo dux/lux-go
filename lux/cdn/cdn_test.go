@@ -104,7 +104,7 @@ func TestPutLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(u, "/uploads/dev/hash/u-abc/") || !s.Local(u) || !s.Own(u) {
+	if !strings.HasPrefix(u, "/uploads/dev/hash/u-abc/") || !strings.HasSuffix(u, ".webp") || !s.Local(u) || !s.Own(u) {
 		t.Fatalf("Put = %q", u)
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, strings.TrimPrefix(u, "/"))); err != nil {

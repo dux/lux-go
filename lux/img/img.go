@@ -1,26 +1,41 @@
-// Package img recognizes uploaded raster images and converts them to AVIF.
+// Package img recognizes uploaded raster images, decodes and scales them and converts them to
+// WebP, in pure Go.
 package img
 
 import (
-	"context"
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"time"
+
+	"github.com/gen2brain/webp"
+	"golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
+	"golang.org/x/image/tiff"
 )
 
-// kinds are the raster formats an upload may be: the detected MIME type, its file extension and
-// the ImageMagick coder that reads it (pinned, so a file cannot pick a coder such as svg or msl).
-var kinds = map[string]struct{ ext, coder string }{
-	"image/png":  {".png", "png"},
-	"image/jpeg": {".jpg", "jpeg"},
-	"image/gif":  {".gif", "gif"},
-	"image/webp": {".webp", "webp"},
-	"image/bmp":  {".bmp", "bmp"},
-	"image/avif": {".avif", "avif"},
+const (
+	maxPixels   = 60_000_000 // what Decode takes: a bigger picture would hold the memory of the server
+	storedSide  = 1600       // the longest side ToWebP keeps
+	webpQuality = 85         // the quality of ToWebP
+)
+
+// kinds are the raster formats an upload may be: the detected MIME type and its file extension.
+var kinds = map[string]string{
+	"image/png":  ".png",
+	"image/jpeg": ".jpg",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+	"image/bmp":  ".bmp",
+	"image/avif": ".avif",
 }
 
 // Sniff is the MIME type of data when it is one of the accepted image kinds, else "".
@@ -36,38 +51,113 @@ func Sniff(data []byte) string {
 }
 
 // Ext is the file extension of a Sniff kind, with the dot.
-func Ext(kind string) string { return kinds[kind].ext }
+func Ext(kind string) string { return kinds[kind] }
 
-// ToAVIF converts an image of a Sniff kind with ImageMagick (max 1600px, quality 85); nil keeps
-// the original. Without a magick binary every upload keeps its original format, which is a
-// supported setup, not an error; input magick cannot decode keeps it too.
-func ToAVIF(ctx context.Context, data []byte, kind string) []byte {
-	if kind == "image/avif" {
-		return nil
+// ErrFormat is data Decode has no decoder for (AVIF and SVG too).
+var ErrFormat = errors.New("img: unknown image format")
+
+// codec reads one format; config reads the size alone.
+type codec struct {
+	config func(io.Reader) (image.Config, error)
+	decode func(io.Reader) (image.Image, error)
+}
+
+var codecs = map[string]codec{
+	"image/png":  {png.DecodeConfig, png.Decode},
+	"image/jpeg": {jpeg.DecodeConfig, jpeg.Decode},
+	"image/gif":  {gif.DecodeConfig, gif.Decode},
+	"image/bmp":  {bmp.DecodeConfig, bmp.Decode},
+	"image/tiff": {tiff.DecodeConfig, tiff.Decode},
+	"image/webp": {webp.DecodeConfig, func(r io.Reader) (image.Image, error) {
+		return webp.Decode(r, webp.Options{AutoRotate: true})
+	}},
+}
+
+// Decode reads a PNG, JPEG, GIF (its first frame), WebP, BMP or TIFF picture, upright: the EXIF
+// orientation of a JPEG or WebP is applied. A picture over 60 megapixels is refused unread.
+func Decode(data []byte) (im image.Image, err error) {
+	kind := Sniff(data)
+	if bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")) {
+		kind = "image/tiff"
 	}
-	bin, err := exec.LookPath("magick")
+	c, ok := codecs[kind]
+	if !ok {
+		return nil, ErrFormat
+	}
+	// a decoder must not take the server down over a broken file: the transpiled libwebp panics
+	// where the original would trap
+	defer func() {
+		if r := recover(); r != nil {
+			im, err = nil, fmt.Errorf("img: %s: %v", kind, r)
+		}
+	}()
+	cfg, err := c.config(bytes.NewReader(data))
 	if err != nil {
+		return nil, fmt.Errorf("img: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+		return nil, fmt.Errorf("img: %dx%d is over %d megapixels", cfg.Width, cfg.Height, maxPixels/1_000_000)
+	}
+	if im, err = c.decode(bytes.NewReader(data)); err != nil {
+		return nil, fmt.Errorf("img: %w", err)
+	}
+	switch kind {
+	case "image/jpeg":
+		im = orient(im, jpegOrientation(data))
+	case "image/gif":
+		// the first frame may cover only a part of the picture
+		if screen := image.Rect(0, 0, cfg.Width, cfg.Height); im.Bounds() != screen {
+			full := image.NewRGBA(screen)
+			draw.Draw(full, im.Bounds(), im, im.Bounds().Min, draw.Src)
+			im = full
+		}
+	}
+	return im, nil
+}
+
+// Fit is im scaled down to fit inside w x h, transparency kept; one that fits already is
+// returned as it is.
+func Fit(im image.Image, w, h int) image.Image {
+	b := im.Bounds()
+	if b.Dx() <= w && b.Dy() <= h {
+		return im
+	}
+	f := min(float64(w)/float64(b.Dx()), float64(h)/float64(b.Dy()))
+	side := func(n int) int { return max(1, int(math.Round(float64(n)*f))) }
+	out := image.NewRGBA(image.Rect(0, 0, side(b.Dx()), side(b.Dy())))
+	xdraw.CatmullRom.Scale(out, out.Bounds(), im, b, xdraw.Src, nil)
+	return out
+}
+
+// EncodeWebP is im as a lossy WebP of quality 0 to 100, transparency kept.
+func EncodeWebP(im image.Image, quality int) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := webp.Encode(&buf, im, webp.Options{Quality: quality, Method: webp.DefaultMethod}); err != nil {
+		return nil, fmt.Errorf("img: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// ToWebP converts an image of a Sniff kind to WebP (longest side 1600, quality 85). nil keeps the
+// original: an AVIF, an animation, a WebP that is small enough already, and what does not decode.
+func ToWebP(data []byte, kind string) []byte {
+	if kind == "image/avif" || animated(data, kind) {
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "img")
+	if kind == "image/webp" {
+		if cfg, err := webp.DecodeConfig(bytes.NewReader(data)); err == nil && max(cfg.Width, cfg.Height) <= storedSide {
+			return nil
+		}
+	}
+	im, err := Decode(data)
 	if err != nil {
+		slog.Warn("img: webp conversion failed", "kind", kind, "err", err)
 		return nil
 	}
-	defer os.RemoveAll(dir)
-	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out.avif")
-	if os.WriteFile(in, data, 0o600) != nil {
+	out, err := EncodeWebP(Fit(im, storedSide, storedSide), webpQuality)
+	if err != nil {
+		slog.Warn("img: webp conversion failed", "kind", kind, "err", err)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, kinds[kind].coder+":"+in, "-resize", "1600x1600>", "-quality", "85", "avif:"+out)
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		slog.Warn("img: avif conversion failed", "err", err, "out", strings.TrimSpace(string(msg)))
-		return nil
-	}
-	avif, err := os.ReadFile(out)
-	if err != nil || len(avif) == 0 {
-		return nil
-	}
-	return avif
+	return out
 }
